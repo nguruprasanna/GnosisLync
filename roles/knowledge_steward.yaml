@@ -1,5 +1,5 @@
 id: knowledge_steward
-version: 1.0.0
+version: 1.1.0
 display_name: Knowledge Steward
 domains: []
 knowledge_access:
@@ -10,3 +10,6 @@ review_authority:
   can_approve:
     domains: [TAXONOMY]
     max_financial_significance: NONE
+# Builds, publishes and withdraws knowledge package versions (docs/architecture/07 J3).
+package_authority:
+  scopes: [GENERIC, PRODUCT, SITE, SVARM_INTERNAL]

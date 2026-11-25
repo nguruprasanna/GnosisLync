@@ -24,6 +24,11 @@ STATUS_BY_CODE: dict[str, int] = {
     "CHANGE_SET_NOT_IN_REVIEW": 409,
     "ITEM_NOT_REVIEWABLE": 409,
     "ALREADY_DECIDED": 409,
+    "PACKAGE_EXISTS": 409,
+    "NO_CHANGES": 409,
+    "PACKAGE_STALE": 409,
+    "VERSION_NOT_PUBLISHABLE": 409,
+    "VERSION_NOT_PUBLISHED": 409,
     # authorisation
     "SHARED_WRITE_FORBIDDEN": 403,
     "SUBMIT_FORBIDDEN": 403,
@@ -33,6 +38,8 @@ STATUS_BY_CODE: dict[str, int] = {
     "SELF_REVIEW_FORBIDDEN": 403,
     "REVIEW_AUTHORITY_INSUFFICIENT": 403,
     "PURPOSE_NOT_PERMITTED": 403,
+    "HUMAN_PUBLICATION_REQUIRED": 403,
+    "PACKAGE_AUTHORITY_INSUFFICIENT": 403,
 }
 # PostgreSQL SQLSTATEs that reach the API when a database guard (RLS, trigger, constraint) fires.
 SQLSTATE_PROBLEMS: dict[str, tuple[int, str]] = {

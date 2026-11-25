@@ -43,6 +43,11 @@ ENTITIES: dict[str, uuid.UUID] = {
     "bank_a_ai_rule": _id("entity:A:ai_rule"),
     "shared_concept": _id("entity:generic:principal"),
 }
+PACKAGES: dict[str, uuid.UUID] = {
+    "DEMO_A/T24-PRIMARY/UAT": _id("package:A:uat"),
+    "DEMO_B/T24-PRIMARY/UAT": _id("package:B:uat"),
+    "banking-core": _id("package:generic:banking-core"),
+}
 
 
 def _sha(value: str) -> bytes:
@@ -161,7 +166,7 @@ def seed() -> None:
             )
 
         ta, tb = TENANTS["DEMO_A"][1], TENANTS["DEMO_B"][1]
-        _entity(
+        field_a = _entity(
             c, ENTITIES["bank_a_field"], ta, envs["DEMO_A"], "site_field", FIELD_KEY,
             name="OPEN.BALANCE (Bank A)",
             definition="Bank A: opening principal balance at contract start, excluding capitalised fees.",
@@ -187,12 +192,32 @@ def seed() -> None:
             definition="Amount of a loan still owed, excluding interest and fees.",
             status="OBSERVED", basis="SOURCE_METADATA",
         )  # fmt: skip
-        # Deterministic auto-verification (OBSERVED metadata fact, not financially significant).
-        c.execute(text("UPDATE entity_version SET status = 'VERIFIED' WHERE version_id = :v"), {"v": generic})
-        c.execute(
-            text("UPDATE entity_head SET verified_version = :v WHERE entity_id = :e"),
-            {"v": generic, "e": ENTITIES["shared_concept"]},
-        )
+        # Deterministic auto-verification (OBSERVED metadata facts, not financially significant).
+        for entity, version in ((ENTITIES["shared_concept"], generic), (ENTITIES["bank_a_field"], field_a)):
+            c.execute(
+                text("UPDATE entity_version SET status = 'VERIFIED' WHERE version_id = :v"), {"v": version}
+            )
+            c.execute(
+                text("UPDATE entity_head SET verified_version = :v WHERE entity_id = :e"),
+                {"v": version, "e": entity},
+            )
+        # Package definitions only; versions are built and published in the Studio (Packages tab).
+        for code, package_id in PACKAGES.items():
+            tenant_code = code.split("/")[0] if "/" in code else None
+            c.execute(
+                text(
+                    "INSERT INTO knowledge_package (package_id, tenant_id, scope, environment_id, code, "
+                    "title) VALUES (:id, :t, :s, :e, :c, :title)"
+                ),
+                {
+                    "id": package_id,
+                    "t": TENANTS[tenant_code][1] if tenant_code else None,
+                    "s": "SITE" if tenant_code else "GENERIC",
+                    "e": envs[tenant_code] if tenant_code else None,
+                    "c": code,
+                    "title": "Site knowledge, UAT" if tenant_code else "Generic banking knowledge",
+                },
+            )
         audit_rows: list[tuple[uuid.UUID | None, str]] = [
             (ta, "demo.seed"),
             (tb, "demo.seed"),

@@ -62,7 +62,10 @@ tr.click:hover td { background: var(--chip); }
   white-space: nowrap; }
 .s-VERIFIED, .s-APPROVED { color: var(--ok); }
 .s-UNDER_REVIEW, .s-IN_REVIEW, .s-PROVISIONAL, .s-PARTIALLY_APPROVED { color: var(--warn); }
-.s-REJECTED, .s-CANDIDATE, .s-SUPERSEDED { color: var(--muted); }
+.s-REJECTED, .s-CANDIDATE, .s-SUPERSEDED, .s-DISCARDED, .s-WITHDRAWN { color: var(--muted); }
+.s-PUBLISHED { color: var(--ok); font-weight: 600; }
+.s-VALIDATING { color: var(--warn); }
+.s-VALIDATION_FAILED { color: var(--bad); }
 .sig-HIGH { color: var(--bad); font-weight: 600; }
 .sig-MEDIUM { color: var(--warn); }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
@@ -102,6 +105,7 @@ tr.click:hover td { background: var(--chip); }
   <button role="tab" data-tab="explore" aria-selected="true">Explore</button>
   <button role="tab" data-tab="propose" aria-selected="false">Propose</button>
   <button role="tab" data-tab="review" aria-selected="false">Review</button>
+  <button role="tab" data-tab="packages" aria-selected="false">Packages</button>
   <button role="tab" data-tab="audit" aria-selected="false">Audit</button>
 </nav>
 <main><div class="panel" id="view"></div></main>
@@ -140,7 +144,7 @@ const short = (id) => (id ? String(id).slice(0, 8) : "—");
 
 // ------------------------------------------------------------------ state
 const state = { personas: [], tenants: {}, persona: null, token: null, tab: "explore",
-  selectedEntity: null, selectedChangeSet: null, draft: null };
+  selectedEntity: null, selectedChangeSet: null, draft: null, selectedPackage: null, selectedVersion: null, notice: null };
 
 // ------------------------------------------------------------------ API client
 function log(method, path, status, body) {
@@ -196,6 +200,8 @@ async function switchPersona(id) {
     p.shared_write ? " · shared write" : "");
   state.selectedEntity = null;
   state.selectedChangeSet = null;
+  state.selectedPackage = null;
+  state.selectedVersion = null;
   render();
 }
 
@@ -208,7 +214,8 @@ document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click
 function render() {
   const view = document.getElementById("view");
   fill(view, );
-  ({ explore: renderExplore, propose: renderPropose, review: renderReview, audit: renderAudit })[state.tab](view);
+  ({ explore: renderExplore, propose: renderPropose, review: renderReview, packages: renderPackages,
+     audit: renderAudit })[state.tab](view);
 }
 function goTab(tab) {
   state.tab = tab;
@@ -392,6 +399,144 @@ async function showChangeSet(id, target) {
       h("button", { class: "primary", onclick: submit }, "Submit for review")) : null,
     cs.status === "IN_REVIEW" ? h("div", { class: "row" }, h("div", {}, h("label", { for: "role" }, "Review under role"), roleSel)) : null,
     msg, cs.items.map(itemCard));
+}
+
+// ------------------------------------------------------------------ Packages
+function packageRoleSelect() {
+  // Personas without roles still send a role, so the API's ROLE_NOT_GRANTED refusal is visible.
+  const roles = state.persona.roles.length ? state.persona.roles : ["knowledge_steward"];
+  const pick = roles.includes("knowledge_steward") ? "knowledge_steward" : roles[0];
+  const held = (x) => state.persona.roles.includes(x);
+  return h("select", { "aria-label": "Act under role" }, roles.map((x) =>
+    h("option", { value: x, selected: x === pick }, held(x) ? x : `${x} (not held)`)));
+}
+async function renderPackages(view) {
+  const list = h("div", { class: "table-wrap" });
+  const detail = h("div", {});
+  add(view, h("p", { class: "muted" }, "A package is an immutable, versioned snapshot of VERIFIED knowledge. ",
+      "Consumers (RIS Sense, EKWORLD) pin a published version, never the working copy."),
+    h("div", { class: "grid" }, h("section", {}, h("h2", {}, "Packages visible to you"), list, createPackageForm()),
+      h("section", {}, detail)));
+  const r = await api("GET", "/v1/packages");
+  if (!r.ok) { fill(list, problemNotice(r)); return; }
+  const rows = r.data.packages;
+  fill(list, rows.length === 0 ? h("p", { class: "empty" }, "No packages yet.") :
+    h("table", {}, h("thead", {}, h("tr", {}, ["Package", "Scope", "Owner", "Published"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, rows.map((p) => h("tr", { class: "click", onclick: () => { state.selectedVersion = null; showPackage(p.package_id, detail); } },
+        h("td", {}, h("strong", {}, p.code), p.title ? h("div", { class: "muted" }, p.title) : null),
+        h("td", {}, chip(p.scope)), h("td", {}, chip(p.tenant_id ? "tenant" : "shared")),
+        h("td", {}, p.latest_published ? chip(p.latest_published, "s-PUBLISHED") : h("span", { class: "muted" }, "none")))))));
+  if (state.selectedPackage) showPackage(state.selectedPackage, detail);
+  else add(detail, h("p", { class: "empty" }, "Select a package."));
+}
+function createPackageForm() {
+  const code = h("input", { id: "pkgCode", placeholder: "e.g. DEMO_A/T24-PRIMARY/UAT" });
+  const scope = h("select", { id: "pkgScope" }, ["SITE", "GENERIC", "PRODUCT"].map((v) => h("option", { value: v }, v)));
+  const env = h("select", { id: "pkgEnv" });
+  const product = h("input", { id: "pkgProduct", placeholder: "product_id (PRODUCT scope only)" });
+  const role = packageRoleSelect();
+  const msg = h("div", {});
+  api("GET", "/v1/environments").then((r) => {
+    if (r.ok) fill(env, ...r.data.environments.map((e) => h("option", { value: e.environment_id }, `${e.tenant_code}/${e.instance_code}/${e.code} (${e.release_code})`)));
+  });
+  async function create() {
+    const s = scope.value;
+    const body = { code: code.value, scope: s, target: s === "SITE" ? "TENANT" : "SHARED" };
+    if (s === "SITE") body.environment_id = env.value;
+    if (s === "PRODUCT") body.product_id = product.value;
+    const r = await api("POST", "/v1/packages", body, { "X-Gnosis-Role": role.value });
+    if (!r.ok) { fill(msg, problemNotice(r)); return; }
+    state.selectedPackage = r.data.package_id;
+    render();
+  }
+  const L = (text, el) => h("div", {}, h("label", { for: el.id }, text), el);
+  return h("details", {}, h("summary", {}, "Define a new package (Knowledge Steward)"),
+    L("Code", code), L("Scope", scope), L("Environment (SITE)", env), L("Product (PRODUCT)", product),
+    h("div", {}, h("label", {}, "Act under role"), role),
+    h("p", { class: "muted" }, "SITE packages belong to the selected tenant; GENERIC and PRODUCT packages are shared and need shared write."),
+    h("p", {}, h("button", { class: "primary", onclick: create }, "Create package")), msg);
+}
+async function showPackage(id, target) {
+  state.selectedPackage = id;
+  const r = await api("GET", `/v1/packages/${id}`);
+  if (!r.ok) { fill(target, problemNotice(r)); return; }
+  const p = r.data;
+  const role = packageRoleSelect();
+  const msg = h("div", {}, state.notice ? h("div", { class: "notice ok" }, state.notice) : null);
+  state.notice = null;
+  const versionBox = h("div", {});
+  async function buildNext() {
+    const b = await api("POST", `/v1/packages/${id}/versions`, undefined, { "X-Gnosis-Role": role.value });
+    if (!b.ok) { fill(msg, problemNotice(b)); return; }
+    state.selectedVersion = b.data.semver;
+    state.notice = `Built ${b.data.semver} (${b.data.status}).`;
+    render();
+  }
+  fill(target,
+    h("h2", {}, p.code), h("p", {}, chip(p.scope), " ", chip(p.tenant_id ? "tenant" : "shared"), " ",
+      p.latest_published ? chip(`serving ${p.latest_published}`, "s-PUBLISHED") : chip("nothing published yet"),
+      " ", h("span", { class: "mono muted" }, p.package_id)),
+    h("div", { class: "row" }, h("div", {}, h("label", {}, "Act under role"), role),
+      h("div", {}, h("label", {}, " "), h("button", { class: "primary", onclick: buildNext }, "Build next version"))),
+    h("p", { class: "muted" }, "Build snapshots every VERIFIED item in the package and picks the version number: ",
+      "MAJOR for removals or FINANCIAL changes, MINOR for additions or SEMANTIC changes, PATCH for descriptive edits."),
+    msg,
+    p.versions.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Version", "Status", "Change", "Items", "Built"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, p.versions.map((v) => h("tr", { class: "click", onclick: () => showVersion(id, v.semver, versionBox) },
+        h("td", { class: "mono" }, v.semver), h("td", {}, statusChip(v.status)), h("td", {}, chip(v.level)),
+        h("td", {}, String(v.member_count)), h("td", { class: "muted" }, new Date(v.built_at).toLocaleString())))))
+      : h("p", { class: "empty" }, "No versions yet."),
+    versionBox);
+  if (state.selectedVersion) showVersion(id, state.selectedVersion, versionBox);
+}
+async function showVersion(id, semver, target) {
+  state.selectedVersion = semver;
+  const r = await api("GET", `/v1/packages/${id}/versions/${semver}`);
+  if (!r.ok) { fill(target, problemNotice(r)); return; }
+  const v = r.data;
+  const role = packageRoleSelect();
+  const msg = h("div", {});
+  const reason = h("textarea", { placeholder: "Reason for withdrawal (required)" });
+  async function act(action, body) {
+    const a = await api("POST", `/v1/packages/${id}/versions/${semver}:${action}`, body, { "X-Gnosis-Role": role.value });
+    if (!a.ok) { fill(msg, problemNotice(a)); return; }
+    state.notice = action === "withdraw" ? `Withdrawn ${semver}. Consumers now fall back to ${a.data.now_serving || "nothing"}.` : `Published ${semver}.`;
+    render();
+  }
+  async function verify() {
+    const m = await api("GET", `/v1/packages/${id}/versions/${semver}/manifest`);
+    if (!m.ok) { fill(msg, problemNotice(m)); return; }
+    fill(msg, h("div", { class: m.data.intact ? "notice ok" : "notice bad" },
+      m.data.intact ? "Manifest intact: recomputed SHA-256 matches the hash recorded at build." : "Manifest hash MISMATCH.",
+      h("div", { class: "mono muted" }, m.data.sha256)));
+  }
+  const c = v.changes || {};
+  const refs = (label, xs, fmt) => xs && xs.length ? h("div", {}, h("strong", {}, label),
+    h("ul", {}, xs.map((x) => h("li", {}, fmt(x))))) : null;
+  const val = v.validation || {};
+  fill(target, h("div", { class: "card" },
+    h("header", {}, h("strong", {}, `Version ${v.semver}`), statusChip(v.status), chip(c.level || "—"),
+      chip(c.against ? `vs ${c.against}` : "first version")),
+    refs("Added", c.added, (x) => `${x.canonical_key} (v${x.version_no})`),
+    refs("Changed", c.changed, (x) => `${x.canonical_key}: v${x.from_version_no} → v${x.to_version_no} (${x.materiality || "unknown materiality"})`),
+    refs("Removed", c.removed, (x) => x.canonical_key),
+    h("p", {}, h("strong", {}, "Validation: "), val.passed ? chip("passed", "s-PUBLISHED") : chip("failed", "s-VALIDATION_FAILED")),
+    refs("Checks", val.checks, (x) => `${x.check}: ${x.passed ? "passed" : "FAILED " + x.failures.join(", ")}`),
+    refs("Warnings", val.warnings, (x) => `${x.warning}: ${x.items.join(", ")}`),
+    refs("Notes", val.notes, (x) => x),
+    Object.keys(v.base_versions || {}).length ? h("p", { class: "muted" }, "Builds on: ",
+      Object.entries(v.base_versions).map(([k, x]) => `${k} ${x}`).join(", ")) : null,
+    h("table", {}, h("tbody", {}, v.members.map((m) => h("tr", {}, h("td", {}, m.canonical_key), h("td", {}, chip(m.kind)),
+      h("td", { class: "mono" }, `v${m.version_no}`), h("td", {}, sigChip(m.financial_significance)))))),
+    h("p", { class: "mono muted" }, "manifest sha256 ", v.manifest_sha256 || "—"),
+    v.published_at ? h("p", { class: "muted" }, `Published ${new Date(v.published_at).toLocaleString()} by ${short(v.published_by)}`) : null,
+    v.withdrawn_at ? h("p", { class: "muted" }, `Withdrawn ${new Date(v.withdrawn_at).toLocaleString()}: ${v.withdrawn_reason}`) : null,
+    h("div", { class: "row" }, h("div", {}, h("label", {}, "Act under role"), role)),
+    h("p", {}, h("button", { class: "secondary", onclick: verify }, "Verify manifest"), " ",
+      v.status === "VALIDATING" ? h("button", { class: "primary", onclick: () => act("publish") }, "Publish") : null),
+    v.status === "PUBLISHED" ? h("div", {}, reason,
+      h("p", {}, h("button", { class: "secondary", onclick: () => act("withdraw", { reason: reason.value }) }, "Withdraw this version"))) : null,
+    msg));
 }
 
 // ------------------------------------------------------------------ Audit

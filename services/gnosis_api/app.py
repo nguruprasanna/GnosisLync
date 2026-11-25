@@ -8,7 +8,7 @@ from gnosis.context.db import make_engine
 from gnosis.roles import RoleRegistry
 from gnosis_api import dev, problems
 from gnosis_api.auth import HS256DevVerifier, TokenVerifier
-from gnosis_api.routers import audit, change_sets, entities, topology
+from gnosis_api.routers import audit, change_sets, entities, packages, topology
 
 
 def create_app(
@@ -37,6 +37,7 @@ def create_app(
 
     app.include_router(entities.router)
     app.include_router(change_sets.router)
+    app.include_router(packages.router)
     app.include_router(topology.router)
     app.include_router(audit.router)
     if settings.dev_mode:

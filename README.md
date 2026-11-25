@@ -5,9 +5,9 @@ automatically discovered site knowledge, behind shared skills and APIs for RIS S
 future Svarm products.
 
 - **Design specification:** [`docs/README.md`](docs/README.md)
-- **Status:** Phase 0 (engineering foundations). See `docs/architecture/11-implementation-plan.md`.
+- **Status:** Phase 1 in progress (registry + review, packages done). See `docs/architecture/11-implementation-plan.md`.
 
-## What exists today (Phase 0 + Phase 1.1)
+## What exists today (Phase 0 + Phase 1.1–1.2)
 
 | Area | Where |
 |---|---|
@@ -17,6 +17,7 @@ future Svarm products.
 | Append-only, hash-chained audit log with verifier | `audit_event`, `gnosis_verify_audit_chain()` |
 | API: entities (browse/search, detail, versions), environments, change sets, review decisions, audit events; tenant comes from the verified token, not the header; RFC 9457 errors | `services/gnosis_api/` |
 | Review workflow: change sets, human-only decisions under role authority (`roles/*.yaml`), no self-review, four-eyes for HIGH, no bulk approval of FINANCIAL items, base-version conflict checks, audit in the same transaction | `gnosis/review/`, `gnosis/knowledge/registry.py`, `gnosis/roles/` |
+| Knowledge packages: immutable snapshots of VERIFIED knowledge per site/product/generic scope; build with automatic SemVer (MAJOR = removal or FINANCIAL change), deterministic validation, human-only publish with staleness check, withdraw with fallback, verifiable manifest hash; DB triggers make versions and members immutable | `gnosis/review/packages.py`, `db/sql/0002_packages.sql`, `/v1/packages` |
 | Local test drive: demo personas and browser console (dev mode only, localhost only) | `scripts/test-drive.sh`, `services/gnosis_api/dev.py`, `services/gnosis_api/static/studio.html` |
 | Quality gates: ruff, mypy --strict, import-linter boundaries, gitleaks, pytest + coverage gates, pip-audit | `.pre-commit-config.yaml`, `.github/workflows/ci.yml` |
 
@@ -26,7 +27,18 @@ future Svarm products.
 scripts/test-drive.sh          # add --reset to start from a clean database
 ```
 
-Then open **http://127.0.0.1:58080/studio**. The script starts the dev Postgres (port 55432), applies
+Then open **http://127.0.0.1:58080/studio**. If you test-drove an earlier build, add `--reset` once so the demo
+packages are seeded.
+
+To open it from another machine:
+
+- **Remote server (recommended):** keep the default and tunnel over SSH from your laptop:
+  `ssh -L 58080:127.0.0.1:58080 <user>@<server>`, then open http://127.0.0.1:58080/studio locally.
+- **Trusted LAN:** `scripts/test-drive.sh --lan` (or `GNOSIS_HOST=0.0.0.0`) listens on all interfaces and
+  prints the URLs. Anyone who can reach the port can mint demo tokens, so never use it on a public IP
+  without a firewall. Postgres stays bound to localhost either way. Change the port with `GNOSIS_PORT`.
+
+The script starts the dev Postgres (port 55432), applies
 migrations, loads two demo banks and runs the API in dev mode. Dev mode adds demo personas, a token
 endpoint and the `/studio` console. It only starts against a localhost database and is off by default.
 
@@ -45,7 +57,16 @@ Use the **Acting as** menu to switch persona. A suggested 10-minute script:
    The old version becomes SUPERSEDED.
 8. **Bea (Bank B)**: Bank A's knowledge and change sets are invisible.
 9. **Sam (Svarm steward)**: pick "No tenant header" and propose a GENERIC concept with target SHARED.
-10. Audit tab: every proposal, submission and decision. Refused attempts leave no event.
+10. **Sam**, tenant DEMO_A, **Packages** tab: open `DEMO_A/T24-PRIMARY/UAT`, **Build next version**.
+    You get 0.1.0 with every VERIFIED Bank A item (and the rule from step 6, if you approved it). **Publish**,
+    then **Verify manifest**. Build again: `NO_CHANGES`.
+11. Change or approve more Bank A knowledge, then build again. The number follows the change: PATCH for a
+    descriptive edit, MINOR for new items, MAJOR for a FINANCIAL change. If knowledge changes between build
+    and publish, publishing is refused with `PACKAGE_STALE`.
+12. **Asha** tries to build: `ROLE_NOT_GRANTED`. **Bea** sees only Bank B's package and the shared one.
+    **Sam** with "No tenant header" builds and publishes the shared `banking-core` package.
+13. **Sam**: withdraw a published version with a reason. Consumers fall back to the previous published version.
+14. Audit tab: every proposal, submission, decision and package step. Refused attempts leave no event.
 
 The "What the API said" panel shows each call with its status and error code.
 

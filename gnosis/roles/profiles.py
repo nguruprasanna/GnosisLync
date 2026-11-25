@@ -1,7 +1,8 @@
 """Role profiles (docs/architecture/04-roles-skills-registry.md §2).
 
-Profiles are versioned YAML files under ``roles/``. Phase 1 uses them for review authority; prompt framing,
-knowledge-access scopes and allowed skills are loaded and validated now so later phases can rely on them.
+Profiles are versioned YAML files under ``roles/``. Phase 1 uses them for review and package authority;
+prompt framing, knowledge-access scopes and allowed skills are loaded and validated now so later phases
+can rely on them.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from gnosis.knowledge.lifecycle import ReviewAuthority, Significance
 
 SEMVER = r"^[0-9]+\.[0-9]+\.[0-9]+$"
+PACKAGE_SCOPES = frozenset({"GENERIC", "PRODUCT", "SITE", "SVARM_INTERNAL"})
 
 
 class RoleProfileError(ValueError):
@@ -51,6 +53,20 @@ class ReviewAuthoritySpec(_Strict):
     can_approve: CanApprove | None = None
 
 
+class PackageAuthority(_Strict):
+    """Which package scopes this role may define, build, publish and withdraw (Knowledge Steward)."""
+
+    scopes: frozenset[str] = frozenset()
+
+    @field_validator("scopes")
+    @classmethod
+    def _known(cls, v: frozenset[str]) -> frozenset[str]:
+        unknown = v - PACKAGE_SCOPES
+        if unknown:
+            raise ValueError(f"unknown package scopes {sorted(unknown)}")
+        return v
+
+
 class RoleProfile(_Strict):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     version: str = Field(pattern=SEMVER)
@@ -61,6 +77,7 @@ class RoleProfile(_Strict):
     allowed_skills: frozenset[str] = frozenset()
     cautions: tuple[str, ...] = ()
     review_authority: ReviewAuthoritySpec = ReviewAuthoritySpec()
+    package_authority: PackageAuthority = PackageAuthority()
 
     def authority(self) -> ReviewAuthority | None:
         spec = self.review_authority.can_approve
