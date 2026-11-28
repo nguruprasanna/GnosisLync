@@ -579,7 +579,13 @@ def get_change_set(conn: Connection, cs_id: UUID) -> dict[str, Any] | None:
             """SELECT ci.change_item_id, ci.op, ci.materiality, ci.base_version_id, ci.diff,
                       e.entity_id, e.kind, e.canonical_key, e.scope, e.domain_codes,
                       v.version_id, v.version_no, v.status, v.name, v.definition, v.verification_basis,
-                      v.financial_significance, v.epistemic_class
+                      v.financial_significance, v.epistemic_class, v.attributes, v.confidence, v.created_by,
+                      (SELECT json_agg(json_build_object('excerpt', d.excerpt, 'document', a.title,
+                                                         'artifact_id', a.artifact_id, 'locator', ev.locator))
+                         FROM evidence_link el JOIN evidence ev ON ev.evidence_id = el.evidence_id
+                         JOIN source_artifact a ON a.artifact_id = ev.artifact_id
+                         LEFT JOIN capture_draft d ON d.evidence_id = ev.evidence_id
+                        WHERE el.entity_version_id = v.version_id) AS evidence
                FROM change_item ci
                JOIN entity_version v ON v.version_id = ci.entity_version_id
                JOIN knowledge_entity e ON e.entity_id = v.entity_id

@@ -1,0 +1,61 @@
+# GnosisLync — complete stack: PostgreSQL (pgvector), migrations, API + Studio.
+#   scripts/gnosis-setup.sh      # once: writes .env with generated secrets and the first admin password
+#   docker compose up -d --build
+#   open http://localhost:8080
+name: gnosislync
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gnosis
+      POSTGRES_USER: gnosis_owner
+      POSTGRES_PASSWORD: ${GNOSIS_OWNER_DB_PASSWORD:?run scripts/gnosis-setup.sh first}
+      GNOSIS_API_DB_PASSWORD: ${GNOSIS_API_DB_PASSWORD:?run scripts/gnosis-setup.sh first}
+      GNOSIS_SAMPLE_BANK: ${GNOSIS_SAMPLE_BANK:-true}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/container/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gnosis_owner -d gnosis"]
+      interval: 5s
+      retries: 20
+
+  migrate:
+    build: .
+    image: gnosislync:latest
+    command: ["migrate"]
+    environment:
+      GNOSIS_MIGRATION_DATABASE_URL: postgresql+psycopg://gnosis_owner:${GNOSIS_OWNER_DB_PASSWORD}@postgres:5432/gnosis
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  gnosis:
+    build: .
+    image: gnosislync:latest
+    restart: unless-stopped
+    command: ["serve"]
+    environment:
+      GNOSIS_DATABASE_URL: postgresql+psycopg://gnosis_api:${GNOSIS_API_DB_PASSWORD}@postgres:5432/gnosis
+      GNOSIS_JWT_HS256_SECRET: ${GNOSIS_JWT_SECRET:?run scripts/gnosis-setup.sh first}
+      GNOSIS_JWT_ISSUER: gnosislync
+      GNOSIS_SECRET_KEY: ${GNOSIS_SECRET_KEY:?run scripts/gnosis-setup.sh first}
+      GNOSIS_BOOTSTRAP_ADMIN_USERNAME: ${GNOSIS_ADMIN_USERNAME:-admin}
+      GNOSIS_BOOTSTRAP_ADMIN_PASSWORD: ${GNOSIS_ADMIN_PASSWORD:?run scripts/gnosis-setup.sh first}
+      GNOSIS_TOKEN_TTL_HOURS: ${GNOSIS_TOKEN_TTL_HOURS:-12}
+      GNOSIS_MAX_UPLOAD_MB: ${GNOSIS_MAX_UPLOAD_MB:-25}
+      GNOSIS_LLM_PROVIDER: ${GNOSIS_LLM_PROVIDER:-none}
+      GNOSIS_LLM_MODEL: ${GNOSIS_LLM_MODEL:-claude-opus-5-5}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GNOSIS_FORWARDED_ALLOW_IPS: ${GNOSIS_FORWARDED_ALLOW_IPS:-127.0.0.1}
+    ports:
+      - "${GNOSIS_BIND:-127.0.0.1}:${GNOSIS_PORT:-8080}:8080"
+    volumes:
+      - gnosis-data:/data
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+volumes:
+  pgdata:
+  gnosis-data:

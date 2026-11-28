@@ -42,10 +42,18 @@ class Principal:
     can_write_shared: bool = False
     roles: frozenset[str] = field(default_factory=frozenset)
     kind: PrincipalKind = PrincipalKind.SERVICE
+    is_admin: bool = False
+    display_name: str | None = None
+    # Local accounts: the account id and token version, checked per request so tokens can be revoked.
+    user_id: UUID | None = None
+    token_version: int | None = None
 
     @property
     def principal_id(self) -> UUID:
-        """Stable UUID for this subject, used in created_by / reviewer_id columns."""
+        """Stable UUID for this subject, used in created_by / reviewer_id columns (the account id for
+        local accounts)."""
+        if self.user_id is not None:
+            return self.user_id
         try:
             return UUID(self.subject)
         except ValueError:

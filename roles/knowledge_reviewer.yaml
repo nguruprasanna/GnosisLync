@@ -1,0 +1,13 @@
+id: knowledge_reviewer
+version: 1.0.0
+display_name: Knowledge Reviewer
+domains: []
+knowledge_access:
+  scopes: [GENERIC, PRODUCT, SITE]
+allowed_skills: []
+# General reviewer for the bank's own knowledge: any domain, any kind, up to MEDIUM financial significance.
+review_authority:
+  can_approve:
+    domains: [GENERAL, LENDING, DEPOSITS, PAYMENTS, INTEREST_FEES, GL, ACCOUNTING, RECON, REGULATORY, REPORTING,
+              TREASURY, CUSTOMER, RISK, DATA, RUNTIME, TAXONOMY]
+    max_financial_significance: MEDIUM

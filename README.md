@@ -5,9 +5,38 @@ automatically discovered site knowledge, behind shared skills and APIs for RIS S
 future Svarm products.
 
 - **Design specification:** [`docs/README.md`](docs/README.md)
-- **Status:** Phase 1 in progress (registry + review, packages done). See `docs/architecture/11-implementation-plan.md`.
+- **User guide:** [`docs/user-guide/`](docs/user-guide/01-getting-started.md) (also in the app under *User guide*)
+- **Status:** Phase 1 in progress. Product-ready knowledge capture: web Studio, widgets, chat, documents,
+  database discovery, human review, API, container deployment.
 
-## What exists today (Phase 0 + Phase 1.1–1.2)
+## Run it (containers)
+
+```bash
+scripts/gnosis-setup.sh            # once: writes .env with random secrets, prints the admin password
+docker compose up -d --build       # postgres + migrations + API/Studio
+open http://localhost:8080         # sign in as admin
+```
+
+Details, configuration, backups and upgrades: [Installation](docs/user-guide/06-installation.md).
+Remote server: `scripts/gnosis-setup.sh --lan` (or `GNOSIS_BIND=0.0.0.0`) and a TLS reverse proxy, or an
+SSH tunnel to port 8080.
+
+## What you can do
+
+| Capability | Where |
+|---|---|
+| **Studio web app** (`/app/`): sign-in, workspace (organisation + environment), home dashboard | `services/gnosis_api/static/app/` (no build step) |
+| **Widgets**: one guided form per knowledge kind (glossary term, concept, rule, calculation, process, site rule, table, field, mapping, regulation, Q&A); fields come from the catalogue | `db/sql/0003_product.sql` (`entity_kind.attr_schema`), `js/knowledgeForm.js` |
+| **Chat capture**: plain sentences become drafts; questions are answered from the knowledge base. Optional Claude assistance (`GNOSIS_LLM_PROVIDER=anthropic`) | `gnosis/capture/chat.py`, `gnosis/ingestion/llm.py` |
+| **Documents**: PDF, Word, Markdown, text, CSV, HTML, JSON → candidates with the exact source passage as evidence; licence decides whether AI may process it | `gnosis/ingestion/` |
+| **Database discovery**: register a PostgreSQL source (encrypted connection string), discover tables/columns/keys/comments read-only; re-runs propose only changes | `gnosis/discovery/sql.py`, `gnosis/storage/` |
+| **Inbox**: every capture lands as a draft; edit, discard, send selections for review (existing items become UPDATE proposals; identical ones are skipped) | `gnosis/capture/drafts.py` |
+| **Manual approval**: change sets reviewed by humans under role authority, no self-review, four-eyes for HIGH | `gnosis/review/` |
+| **Accounts**: local users (scrypt), admin UI, service accounts with revocable API tokens, operator CLI | `gnosis/accounts/`, `services/gnosis_api/cli.py` |
+| **Organisations**: tenants, sites, systems, environments created in the Studio | `gnosis/topology.py` |
+| **API**: everything above over REST, OpenAPI at `/docs` | `services/gnosis_api/routers/` |
+
+## Platform foundations (Phase 0 + Phase 1.1–1.2)
 
 | Area | Where |
 |---|---|
@@ -15,13 +44,11 @@ future Svarm products.
 | Tenant isolation: row-level security on every table; app role without `BYPASSRLS`; no context → zero rows | `db/migrations/versions/0001_core.py`, `gnosis/context/` |
 | Lifecycle rules (candidates never auto-promote, four-eyes on HIGH significance), enforced in Python and backed by a DB trigger | `gnosis/knowledge/lifecycle.py` |
 | Append-only, hash-chained audit log with verifier | `audit_event`, `gnosis_verify_audit_chain()` |
-| API: entities (browse/search, detail, versions), environments, change sets, review decisions, audit events; tenant comes from the verified token, not the header; RFC 9457 errors | `services/gnosis_api/` |
 | Review workflow: change sets, human-only decisions under role authority (`roles/*.yaml`), no self-review, four-eyes for HIGH, no bulk approval of FINANCIAL items, base-version conflict checks, audit in the same transaction | `gnosis/review/`, `gnosis/knowledge/registry.py`, `gnosis/roles/` |
-| Knowledge packages: immutable snapshots of VERIFIED knowledge per site/product/generic scope; build with automatic SemVer (MAJOR = removal or FINANCIAL change), deterministic validation, human-only publish with staleness check, withdraw with fallback, verifiable manifest hash; DB triggers make versions and members immutable | `gnosis/review/packages.py`, `db/sql/0002_packages.sql`, `/v1/packages` |
-| Local test drive: demo personas and browser console (dev mode only, localhost only) | `scripts/test-drive.sh`, `services/gnosis_api/dev.py`, `services/gnosis_api/static/studio.html` |
+| Knowledge packages: immutable snapshots of VERIFIED knowledge per site/product/generic scope; automatic SemVer, human-only publish, withdraw with fallback, verifiable manifest hash | `gnosis/review/packages.py`, `db/sql/0002_packages.sql`, `/v1/packages` |
 | Quality gates: ruff, mypy --strict, import-linter boundaries, gitleaks, pytest + coverage gates, pip-audit | `.pre-commit-config.yaml`, `.github/workflows/ci.yml` |
 
-## Test drive (browser)
+## Developer test drive (demo personas)
 
 ```bash
 scripts/test-drive.sh          # add --reset to start from a clean database

@@ -74,3 +74,12 @@ jobs:
       - run: uv export --frozen --no-dev --no-hashes --no-emit-project -o requirements.txt
       # export pins every transitive dependency, so audit the list as-is (no resolver venv needed)
       - run: uv run pip-audit -r requirements.txt --no-deps --disable-pip --strict
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: build the product image
+        run: docker build -t gnosislync:ci .

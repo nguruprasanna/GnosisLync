@@ -12,10 +12,17 @@ Expected claims::
     gnosis_shared_write  bool (optional)
     roles    ["<role profile id>", ...] (optional) role profiles the principal may act under
     principal_type  "HUMAN" | "SERVICE" (optional, default SERVICE). Review decisions require HUMAN.
+    gnosis_admin  bool (optional) platform administrator (accounts, organisations, sources)
+    name     display name (optional)
+    uid, tv  local account id and token version (optional); checked per request so tokens can be revoked
+
+Local accounts (``/v1/auth/login``) are signed with the same HS256 secret by :func:`mint_token`.
 """
 
 from __future__ import annotations
 
+import time
+import uuid
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -62,11 +69,60 @@ class HS256DevVerifier:
             kind = PrincipalKind(claims.get("principal_type", PrincipalKind.SERVICE.value))
         except ValueError as exc:
             raise ContextError("INVALID_TOKEN", "principal_type must be HUMAN or SERVICE") from exc
+        user_id: UUID | None = None
+        version: int | None = None
+        if "uid" in claims:
+            try:
+                user_id, version = UUID(str(claims["uid"])), int(claims["tv"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ContextError("INVALID_TOKEN", "uid/tv claims are invalid") from exc
         principal = Principal(
             subject=str(claims["sub"]),
             tenant_ids=frozenset(tenants.values()),
             can_write_shared=claims.get("gnosis_shared_write") is True,
             roles=frozenset(roles),
             kind=kind,
+            is_admin=claims.get("gnosis_admin") is True,
+            display_name=str(claims["name"]) if claims.get("name") else None,
+            user_id=user_id,
+            token_version=version,
         )
         return principal, tenants
+
+    def mint(self, claims: dict[str, Any], ttl_seconds: int) -> str:
+        now = int(time.time())
+        body = {
+            **claims,
+            "aud": self._audience,
+            "iss": self._issuer,
+            "iat": now,
+            "exp": now + ttl_seconds,
+            "jti": uuid.uuid4().hex,
+        }
+        return jwt.encode(body, self._secret, algorithm="HS256")
+
+
+def account_claims(
+    *,
+    user_id: UUID,
+    username: str,
+    display_name: str,
+    tenants: dict[str, UUID],
+    roles: tuple[str, ...] | list[str],
+    human: bool,
+    is_admin: bool,
+    shared_write: bool,
+    token_version: int,
+) -> dict[str, Any]:
+    """Claims for a local account token (see the module docstring)."""
+    return {
+        "sub": f"user:{username}" if human else f"svc:{username}",
+        "name": display_name,
+        "uid": str(user_id),
+        "tv": token_version,
+        "tenants": {code: str(tid) for code, tid in tenants.items()},
+        "roles": list(roles),
+        "principal_type": "HUMAN" if human else "SERVICE",
+        "gnosis_shared_write": shared_write or is_admin,
+        "gnosis_admin": is_admin,
+    }

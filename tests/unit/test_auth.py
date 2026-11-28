@@ -84,3 +84,41 @@ def test_principal_type_defaults_to_service() -> None:
 def test_malformed_roles_or_type(claims: dict[str, object]) -> None:
     with pytest.raises(ContextError):
         V.verify(enc(claims))
+
+
+def test_account_tokens_round_trip_and_reject_bad_account_claims() -> None:
+    import uuid as _uuid
+
+    from gnosis_api.auth import HS256DevVerifier, account_claims
+
+    v = HS256DevVerifier("x" * 40, "gnosislync", "gnosislync-dev")
+    uid, tid = _uuid.uuid4(), _uuid.uuid4()
+    claims = account_claims(
+        user_id=uid,
+        username="lena",
+        display_name="Lena",
+        tenants={"BANK": tid},
+        roles=["r"],
+        human=True,
+        is_admin=True,
+        shared_write=False,
+        token_version=3,
+    )
+    principal, tenants = v.verify(v.mint(claims, 60))
+    assert principal.user_id == uid and principal.token_version == 3 and principal.is_admin
+    assert principal.can_write_shared and principal.display_name == "Lena" and tenants == {"BANK": tid}
+    assert principal.principal_id == uid
+    svc = account_claims(
+        user_id=uid,
+        username="bot",
+        display_name="Bot",
+        tenants={},
+        roles=[],
+        human=False,
+        is_admin=False,
+        shared_write=False,
+        token_version=1,
+    )
+    assert svc["sub"] == "svc:bot" and svc["principal_type"] == "SERVICE"
+    with pytest.raises(ContextError, match="uid/tv"):
+        v.verify(v.mint({"sub": "user:x", "uid": "not-a-uuid", "tv": 1}, 60))

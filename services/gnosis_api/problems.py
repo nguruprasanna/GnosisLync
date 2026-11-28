@@ -5,12 +5,15 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from gnosis.accounts import AccountError
 from gnosis.context import ContextError
 from gnosis.knowledge.lifecycle import LifecycleError
 from gnosis.knowledge.registry import KnowledgeError
+from gnosis.storage import SecretStoreError
 
 PROBLEM = "application/problem+json"
 
@@ -29,6 +32,12 @@ STATUS_BY_CODE: dict[str, int] = {
     "PACKAGE_STALE": 409,
     "VERSION_NOT_PUBLISHABLE": 409,
     "VERSION_NOT_PUBLISHED": 409,
+    "DOCUMENT_EXISTS": 409,
+    "DRAFT_NOT_PENDING": 409,
+    "DUPLICATE_IN_SELECTION": 409,
+    "TENANT_EXISTS": 409,
+    "USERNAME_TAKEN": 409,
+    "SOURCE_NOT_APPROVED": 409,
     # authorisation
     "SHARED_WRITE_FORBIDDEN": 403,
     "SUBMIT_FORBIDDEN": 403,
@@ -40,6 +49,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "PURPOSE_NOT_PERMITTED": 403,
     "HUMAN_PUBLICATION_REQUIRED": 403,
     "PACKAGE_AUTHORITY_INSUFFICIENT": 403,
+    "ADMIN_REQUIRED": 403,
 }
 # PostgreSQL SQLSTATEs that reach the API when a database guard (RLS, trigger, constraint) fires.
 SQLSTATE_PROBLEMS: dict[str, tuple[int, str]] = {
@@ -95,6 +105,15 @@ def install(app: FastAPI) -> None:
             STATUS_BY_CODE.get(exc.code, 422), exc.code, "Knowledge change rejected", _message(exc)
         )
 
+    @app.exception_handler(AccountError)
+    async def _account_error(_: Request, exc: AccountError) -> JSONResponse:
+        status = 404 if exc.code == "NOT_FOUND" else STATUS_BY_CODE.get(exc.code, 422)
+        return problem(status, exc.code, "Account change rejected", _message(exc))
+
+    @app.exception_handler(SecretStoreError)
+    async def _secret_error(_: Request, exc: SecretStoreError) -> JSONResponse:
+        return problem(503, "SECRET_STORE_UNAVAILABLE", "Secret store unavailable", str(exc))
+
     @app.exception_handler(LifecycleError)
     async def _lifecycle_error(_: Request, exc: LifecycleError) -> JSONResponse:
         return problem(422, exc.code, "Lifecycle rule violated", _message(exc))
@@ -110,8 +129,21 @@ def install(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
-        fields = sorted({".".join(str(p) for p in err.get("loc", ())) for err in exc.errors()})
-        return problem(422, "VALIDATION_ERROR", "Request validation failed", f"invalid: {', '.join(fields)}")
+        parts = sorted(
+            {
+                f"{'.'.join(str(p) for p in err.get('loc', ()))} "
+                f"({str(err.get('msg', '')).removeprefix('Value error, ')})"
+                for err in exc.errors()
+            }
+        )
+        return problem(
+            422, "VALIDATION_ERROR", "Request validation failed", f"invalid: {'; '.join(parts)}"[:2000]
+        )
+
+    @app.exception_handler(ValidationError)
+    async def _model_error(_: Request, exc: ValidationError) -> JSONResponse:
+        msgs = sorted({str(err.get("msg", "")).removeprefix("Value error, ") for err in exc.errors()})
+        return problem(422, "VALIDATION_ERROR", "Invalid content", "; ".join(msgs)[:2000])
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:

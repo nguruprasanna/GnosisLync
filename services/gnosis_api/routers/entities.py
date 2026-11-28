@@ -14,9 +14,10 @@ from gnosis_api.problems import ApiProblem
 router = APIRouter(prefix="/v1/entities", tags=["knowledge"])
 
 _ENTITY_SQL = text("""
-    SELECT e.entity_id, e.scope, e.kind, e.canonical_key, e.tenant_id, e.domain_codes,
-           v.version_id, v.version_no, v.status, v.name, v.definition, v.verification_basis,
-           v.financial_significance, v.epistemic_class
+    SELECT e.entity_id, e.scope, e.kind, e.canonical_key, e.tenant_id, e.domain_codes, e.environment_id,
+           e.product_id, v.version_id, v.version_no, v.status, v.name, v.definition, v.verification_basis,
+           v.financial_significance, v.epistemic_class, v.attributes, v.sensitivity, v.confidence,
+           v.release_from, v.release_to, v.created_at, h.verified_version, h.working_version
     FROM knowledge_entity e
     LEFT JOIN entity_head h ON h.entity_id = e.entity_id
     LEFT JOIN entity_version v ON v.version_id = coalesce(h.verified_version, h.working_version)
@@ -32,6 +33,7 @@ def _not_found() -> ApiProblem:
 _LIST_SQL = text("""
     SELECT e.entity_id, e.scope, e.kind, e.canonical_key, e.tenant_id, e.domain_codes,
            v.version_no, v.status, v.name, v.financial_significance, v.verification_basis,
+           left(v.definition, 300) AS definition, e.environment_id,
            (h.verified_version IS NOT NULL) AS has_verified
     FROM knowledge_entity e
     JOIN entity_head h ON h.entity_id = e.entity_id

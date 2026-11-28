@@ -1,0 +1,14 @@
+id: senior_knowledge_reviewer
+version: 1.0.0
+display_name: Senior Knowledge Reviewer
+domains: []
+knowledge_access:
+  scopes: [GENERIC, PRODUCT, SITE, SVARM_INTERNAL]
+allowed_skills: []
+# Senior reviewer: any domain and kind, including HIGH financial significance (which still needs two
+# distinct approvers).
+review_authority:
+  can_approve:
+    domains: [GENERAL, LENDING, DEPOSITS, PAYMENTS, INTEREST_FEES, GL, ACCOUNTING, RECON, REGULATORY, REPORTING,
+              TREASURY, CUSTOMER, RISK, DATA, RUNTIME, TAXONOMY]
+    max_financial_significance: HIGH
