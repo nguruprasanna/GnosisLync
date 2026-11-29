@@ -2,7 +2,7 @@ import { envLabel, get, kind, post, put as apiPut, state } from '../api.js';
 import { knowledgeForm } from '../knowledgeForm.js';
 import { busy, clear, confirmBox, drawer, empty, fmtDate, h, icon, promptBox, sigBadge, sourceBadge, statusBadge, toast, put } from '../ui.js';
 
-const SOURCES = [['', 'All'], ['FORM', '📝 Widgets'], ['CHAT', '💬 Chat'], ['DOCUMENT', '📄 Documents'], ['DISCOVERY', '🛢️ Discovery'], ['API', '🔌 API']];
+const SOURCES = [['', 'All'], ['FORM', '📝 Widgets'], ['CHAT', '💬 Chat'], ['DOCUMENT', '📄 Documents'], ['DISCOVERY', '🛢️ Discovery'], ['API', '🔌 API'], ['PACKAGE', '📦 Packages']];
 
 export default async function inbox(el, { params, go, refreshCounts }) {
   let source = params.get('source') || '';

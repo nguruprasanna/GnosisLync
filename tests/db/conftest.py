@@ -40,12 +40,34 @@ def owner_url() -> Iterator[str]:
         yield pg.get_connection_url()
 
 
-@pytest.fixture(scope="session")
-def migrated(owner_url: str) -> str:
+def upgrade(url: str, revision: str = "head") -> None:
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "db" / "migrations"))
-    cfg.set_main_option("sqlalchemy.url", owner_url.replace("%", "%%"))
-    command.upgrade(cfg, "head")
+    cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    command.upgrade(cfg, revision)
+
+
+def create_database(owner_url: str, name: str) -> str:
+    """A new empty database on the same server (dropped and recreated if it exists); returns its owner URL."""
+    eng = create_engine(owner_url, isolation_level="AUTOCOMMIT")
+    with eng.connect() as c:
+        c.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        c.execute(text(f'CREATE DATABASE "{name}"'))
+    eng.dispose()
+    return make_url(owner_url).set(database=name).render_as_string(hide_password=False)
+
+
+def app_url_for(owner_url: str) -> str:
+    return (
+        make_url(owner_url)
+        .set(username=APP_ROLE, password=APP_PASSWORD)
+        .render_as_string(hide_password=False)
+    )
+
+
+@pytest.fixture(scope="session")
+def migrated(owner_url: str) -> str:
+    upgrade(owner_url)
     eng = create_engine(owner_url)
     with eng.begin() as c:
         c.execute(
@@ -69,8 +91,22 @@ def owner_engine(migrated: str) -> Iterator[Engine]:
 
 @pytest.fixture(scope="session")
 def app_url(migrated: str) -> str:
-    url = make_url(migrated).set(username=APP_ROLE, password=APP_PASSWORD)
-    return url.render_as_string(hide_password=False)
+    return app_url_for(migrated)
+
+
+@pytest.fixture(scope="session")
+def second_owner_url(migrated: str) -> str:
+    """Another GnosisLync instance (a client installation): its own migrated database."""
+    url = create_database(migrated, "gnosis_second_instance")
+    upgrade(url)
+    return url
+
+
+@pytest.fixture(scope="session")
+def second_instance(second_owner_url: str) -> Iterator[Engine]:
+    eng = create_engine(app_url_for(second_owner_url))
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture(scope="session")

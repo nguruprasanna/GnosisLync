@@ -53,6 +53,7 @@ markers = [
     "contract: OpenAPI / consumer contract tests",
     "security: authorisation, isolation, PII, guards",
     "knowledge: knowledge-model invariants",
+    "live: read-only checks against a real Transact database (opt-in, never in CI)",
 ]
 
 # ---------------------------------------------------------------- coverage

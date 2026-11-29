@@ -27,12 +27,14 @@ from gnosis_api.routers import (
     chat,
     dashboard,
     discovery,
+    distribution,
     documents,
     drafts,
     entities,
     guides,
     packages,
     topology,
+    transact,
 )
 
 log = logging.getLogger("gnosis_api")
@@ -130,12 +132,14 @@ def create_app(
         admin,
         entities,
         change_sets,
+        distribution,
         packages,
         topology,
         drafts,
         documents,
         chat,
         discovery,
+        transact,
         audit,
         dashboard,
     ):

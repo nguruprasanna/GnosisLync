@@ -1,12 +1,12 @@
-"""Platform administration: user accounts, role profiles and service-account API tokens."""
+"""Platform administration: user accounts, role profiles, service-account API tokens and licences."""
 
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from gnosis import audit
+from gnosis import audit, licences
 from gnosis.accounts import NewUser, UserUpdate, create_user, get_user, list_users, update_user
 from gnosis.accounts.users import login_record
 from gnosis.context.db import tenant_transaction
@@ -20,6 +20,22 @@ router = APIRouter(prefix="/v1/admin", tags=["admin"])
 class TokenRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ttl_days: int = Field(default=90, ge=1, le=730)
+
+
+class LicenceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cross_client_reuse: bool
+
+
+class LicenceOverride(BaseModel):
+    """A client's own licence terms; omitted fields inherit the global licence."""
+
+    model_config = ConfigDict(extra="forbid")
+    cross_client_reuse: bool | None = None
+    disclosure_policy: (
+        Literal["VERBATIM_ALLOWED", "SHORT_QUOTE_WITH_ATTRIBUTION", "SYNTHESIS_ONLY", "INTERNAL_ONLY"] | None
+    ) = None
+    external_llm_allowed: bool | None = None
 
 
 @router.get("/roles")
@@ -97,3 +113,36 @@ def api_token(
 
 def _audit(conn: Any, ctx: Any, action: str, user_id: UUID, details: dict[str, Any]) -> None:
     audit.record(conn, ctx, action, tenant_id=None, object_ref=f"user:{user_id}", details=details)
+
+
+@router.patch("/licences/{licence_id}")
+def change_licence(
+    licence_id: UUID, body: LicenceUpdate, ctx: PlatformAdminCtx, eng: EngineDep
+) -> dict[str, Any]:
+    """Allow or forbid cross-client reuse under a licence for every client without an override. Audited."""
+    with tenant_transaction(eng, ctx) as conn:
+        return licences.update_global(conn, ctx, licence_id, body.cross_client_reuse)
+
+
+@router.get("/licences/{licence_id}/tenants")
+def licence_overrides(licence_id: UUID, ctx: PlatformAdminCtx, eng: EngineDep) -> dict[str, Any]:
+    with tenant_transaction(eng, ctx) as conn:
+        return {"overrides": licences.list_overrides(conn, licence_id)}
+
+
+@router.put("/licences/{licence_id}/tenants/{tenant_id}")
+def set_licence_override(
+    licence_id: UUID, tenant_id: UUID, body: LicenceOverride, ctx: PlatformAdminCtx, eng: EngineDep
+) -> dict[str, Any]:
+    """Give one client its own terms for a licence (they take precedence for that client). Audited."""
+    with tenant_transaction(eng, ctx) as conn:
+        return licences.set_override(conn, ctx, licence_id, tenant_id, body.model_dump())
+
+
+@router.delete("/licences/{licence_id}/tenants/{tenant_id}")
+def clear_licence_override(
+    licence_id: UUID, tenant_id: UUID, ctx: PlatformAdminCtx, eng: EngineDep
+) -> dict[str, Any]:
+    """Remove a client's override; the global licence applies again. Audited."""
+    with tenant_transaction(eng, ctx) as conn:
+        return licences.clear_override(conn, ctx, licence_id, tenant_id)

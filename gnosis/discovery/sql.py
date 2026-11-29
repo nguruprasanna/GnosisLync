@@ -6,14 +6,17 @@ store and the database only keeps its ``vault://`` reference. A discovery run in
 and column. Drafts are OBSERVED facts with basis SOURCE_METADATA; items identical to current knowledge are
 skipped, so re-running discovery only proposes what changed. Drafts from an earlier run that were never sent
 are closed as superseded.
+
+A source whose database is a Temenos Transact (TAFJ) installation is detected at registration (it has an
+``F_STANDARD_SELECTION`` table) and stored with ``config.adapter = "t24_tafj"``; its runs go to
+:mod:`gnosis.discovery.t24`, which reads the Transact dictionary instead of introspecting every table.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -22,8 +25,10 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 from gnosis import audit
+from gnosis.adapters import t24_tafj
 from gnosis.capture.drafts import CaptureError, DraftContent, NewDraft, create_drafts, matches_current
 from gnosis.context import RequestContext
+from gnosis.discovery import runs, t24
 from gnosis.knowledge.lifecycle import Basis
 from gnosis.storage import ObjectStore, SecretStore
 
@@ -39,6 +44,21 @@ class NewSource(BaseModel):
     schemas: list[str] = Field(default_factory=list, max_length=50)
     include_views: bool = True
     max_tables: int = Field(default=500, ge=1, le=5000)
+    # "auto": a Transact (TAFJ) database is recognised by its F_STANDARD_SELECTION table.
+    adapter: Literal["auto", "sql", "t24_tafj"] = "auto"
+    t24_schema: str = Field(
+        default="public", min_length=1, max_length=63, pattern=r"^[A-Za-z_][A-Za-z0-9_$]*$"
+    )
+    applications: list[str] = Field(default_factory=list, max_length=200)  # empty: the EB core set
+    # Most core-set (EB) applications one run covers when no applications are listed.
+    core_set_limit: int = Field(default=t24_tafj.DEFAULT_CORE_LIMIT, ge=1, le=5000)
+    # Transact record storage; unset: JSON from release R26 on, XML before.
+    record_format: Literal["XML", "JSON"] | None = None
+
+    @field_validator("applications")
+    @classmethod
+    def _apps(cls, v: list[str]) -> list[str]:
+        return t24.normalise_applications(v)
 
     @field_validator("connection_url")
     @classmethod
@@ -60,19 +80,35 @@ def _redacted(url: str) -> str:
     return make_url(url).render_as_string(hide_password=True)
 
 
+def detect_adapter(url: str, schema: str) -> str:
+    """'t24_tafj' when ``schema`` holds a Transact dictionary; 'sql' otherwise or when unreachable."""
+    try:
+        with t24_tafj.read_only(url) as conn:
+            return "t24_tafj" if t24_tafj.probe(conn, schema).is_t24 else "sql"
+    except (SQLAlchemyError, OSError):
+        return "sql"
+
+
 def register_source(conn: Connection, ctx: RequestContext, secrets: SecretStore, src: NewSource) -> UUID:
     env = conn.execute(
         text("SELECT tenant_id FROM environment WHERE environment_id = :e"), {"e": src.environment_id}
     ).first()
     if env is None:
         raise CaptureError("NOT_FOUND", "environment not found")
+    adapter = detect_adapter(src.connection_url, src.t24_schema) if src.adapter == "auto" else src.adapter
     ref = secrets.put(src.connection_url)
-    config = {
+    config: dict[str, Any] = {
+        "adapter": adapter,
         "schemas": src.schemas,
         "include_views": src.include_views,
         "max_tables": src.max_tables,
         "display_url": _redacted(src.connection_url),
     }
+    if adapter == "t24_tafj":
+        config["t24_schema"] = src.t24_schema
+        config["applications"] = src.applications
+        config["record_format"] = src.record_format
+        config["core_set_limit"] = src.core_set_limit
     source_id: UUID = conn.execute(
         text(
             "INSERT INTO source_system (tenant_id, environment_id, kind, name, connection_ref, config, "
@@ -95,7 +131,7 @@ def register_source(conn: Connection, ctx: RequestContext, secrets: SecretStore,
         "discovery.source_registered",
         tenant_id=env.tenant_id,
         object_ref=f"source:{source_id}",
-        details={"name": src.name, "url": config["display_url"]},
+        details={"name": src.name, "url": config["display_url"], "adapter": adapter},
     )
     return source_id
 
@@ -118,6 +154,7 @@ def list_sources(conn: Connection) -> list[dict[str, Any]]:
         text(
             """SELECT s.source_id, s.tenant_id, s.environment_id, s.kind, s.name, s.status, s.approved_at,
                       s.config->>'display_url' AS display_url, s.config->'schemas' AS schemas,
+                      coalesce(s.config->>'adapter', 'sql') AS adapter,
                       env.code AS env_code,
                       (SELECT row_to_json(r) FROM (
                          SELECT run_id, status, started_at, finished_at, stats, error
@@ -271,26 +308,13 @@ def run_discovery(
     secrets: SecretStore,
     store: ObjectStore,
     source_id: UUID,
+    *,
+    applications: list[str] | None = None,
 ) -> dict[str, Any]:
-    src = conn.execute(
-        text(
-            "SELECT source_id, tenant_id, environment_id, name, connection_ref, config, status "
-            "FROM source_system WHERE source_id = :id FOR UPDATE"
-        ),
-        {"id": source_id},
-    ).first()
-    if src is None:
-        raise CaptureError("NOT_FOUND", "source not found")
-    if src.status != "APPROVED":
-        raise CaptureError("SOURCE_NOT_APPROVED", f"source is {src.status}")
-    config = src.config if isinstance(src.config, dict) else json.loads(src.config)
-    run_id: UUID = conn.execute(
-        text(
-            "INSERT INTO discovery_run (tenant_id, source_id, skill, status, requested_by, started_at) "
-            "VALUES (:t, :s, 'sql_schema_introspection', 'RUNNING', :by, now()) RETURNING run_id"
-        ),
-        {"t": src.tenant_id, "s": source_id, "by": ctx.principal.principal_id},
-    ).scalar_one()
+    src, config = runs.load_source(conn, source_id)
+    if config.get("adapter") == "t24_tafj":
+        return t24.run(conn, ctx, secrets, store, src, config=config, applications=applications)
+    run_id = runs.start_run(conn, ctx, src, "sql_schema_introspection")
     try:
         snapshot = introspect(
             secrets.get(src.connection_ref),
@@ -299,51 +323,12 @@ def run_discovery(
             int(config.get("max_tables", 500)),
         )
     except (SQLAlchemyError, OSError, RuntimeError) as exc:
-        message = str(exc).splitlines()[0][:500] if str(exc) else type(exc).__name__
-        conn.execute(
-            text(
-                "UPDATE discovery_run SET status = 'FAILED', finished_at = now(), error = CAST(:e AS jsonb) "
-                "WHERE run_id = :r"
-            ),
-            {"e": json.dumps({"message": message}), "r": run_id},
-        )
-        audit.record(
-            conn, ctx, "discovery.run_failed", tenant_id=src.tenant_id, object_ref=f"discovery_run:{run_id}",
-            details={"error": message},
-        )  # fmt: skip
-        return {"run_id": run_id, "status": "FAILED", "error": message}
+        return runs.fail_run(conn, ctx, src, run_id, exc)
 
-    snapshot["captured_at"] = datetime.now(UTC).isoformat()
-    key, sha = store.put(json.dumps(snapshot, sort_keys=True).encode(), ".json")
-    previous = conn.execute(
-        text(
-            "SELECT snapshot_id FROM snapshot WHERE source_id = :s ORDER BY "
-            "(SELECT started_at FROM discovery_run r WHERE r.run_id = snapshot.run_id) DESC LIMIT 1"
-        ),
-        {"s": source_id},
-    ).scalar()
-    conn.execute(
-        text(
-            "INSERT INTO snapshot (tenant_id, run_id, source_id, object_key, sha256, previous_snapshot_id, "
-            "diff_summary) VALUES (:t, :r, :s, :k, :h, :p, CAST(:d AS jsonb))"
-        ),
-        {
-            "t": src.tenant_id,
-            "r": run_id,
-            "s": source_id,
-            "k": key,
-            "h": sha,
-            "p": previous,
-            "d": json.dumps({"tables": len(snapshot["tables"])}),
-        },
+    runs.store_snapshot(
+        conn, store, src, run_id, snapshot=snapshot, summary={"tables": len(snapshot["tables"])}
     )
-    superseded = conn.execute(
-        text(
-            "UPDATE capture_draft SET status = 'DISCARDED', note = 'Superseded by a newer discovery run', "
-            "updated_at = now() WHERE status = 'PENDING' AND batch_ref LIKE :prefix"
-        ),
-        {"prefix": f"discovery:{source_id}:%"},
-    ).rowcount
+    superseded = runs.supersede(conn, f"discovery:{source_id}:")
     all_drafts = _drafts_for(snapshot, src.name, src.environment_id)
     new = [d for d in all_drafts if not matches_current(conn, src.tenant_id, d.content)]
     if new:
@@ -356,15 +341,5 @@ def run_discovery(
         "superseded_drafts": superseded,
         "truncated": snapshot["truncated"],
     }
-    conn.execute(
-        text(
-            "UPDATE discovery_run SET status = 'SUCCEEDED', finished_at = now(), stats = CAST(:st AS jsonb) "
-            "WHERE run_id = :r"
-        ),
-        {"st": json.dumps(stats), "r": run_id},
-    )
-    audit.record(
-        conn, ctx, "discovery.run_succeeded", tenant_id=src.tenant_id, object_ref=f"discovery_run:{run_id}",
-        details=stats,
-    )  # fmt: skip
+    runs.finish_run(conn, ctx, src, run_id, stats)
     return {"run_id": run_id, "status": "SUCCEEDED", "batch_ref": f"discovery:{source_id}:{run_id}", **stats}

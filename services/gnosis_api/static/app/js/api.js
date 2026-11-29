@@ -34,13 +34,14 @@ export function setWorkspace(tenant, environment) {
   emit();
 }
 
-export async function api(method, path, { body, form, purpose = 'KNOWLEDGE_ADMIN', tenant, headers = {}, raw = false } = {}) {
+export async function api(method, path, { body, form, text, purpose = 'KNOWLEDGE_ADMIN', tenant, headers = {}, raw = false } = {}) {
   const h = { 'X-Gnosis-Purpose': purpose, ...headers };
   if (state.token) h.Authorization = `Bearer ${state.token}`;
   const t = tenant === undefined ? state.tenant : tenant;
   if (t) h['X-Gnosis-Tenant'] = t;
   let payload;
   if (form) payload = form;
+  else if (text !== undefined) { h['Content-Type'] = 'application/json'; payload = text; } // sent byte-for-byte
   else if (body !== undefined) { h['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
   let res;
   try {

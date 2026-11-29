@@ -195,8 +195,8 @@ def catalog(conn: Connection) -> dict[str, Any]:
     ).mappings()
     licences = conn.execute(
         text(
-            "SELECT licence_id, name, owner, disclosure_policy, external_llm_allowed FROM licence_policy "
-            "ORDER BY name"
+            "SELECT licence_id, name, owner, disclosure_policy, external_llm_allowed, cross_client_reuse "
+            "FROM licence_policy ORDER BY name"
         )
     ).mappings()
     products = conn.execute(

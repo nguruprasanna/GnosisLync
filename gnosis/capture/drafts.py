@@ -31,7 +31,7 @@ from gnosis.knowledge.registry import (
 from gnosis.review import service as review
 from gnosis.review.service import Materiality
 
-Source = Literal["FORM", "CHAT", "DOCUMENT", "DISCOVERY", "API"]
+Source = Literal["FORM", "CHAT", "DOCUMENT", "DISCOVERY", "API", "PACKAGE"]
 FINANCIAL_KINDS = frozenset({"business_rule", "calculation", "site_rule", "mapping", "regulation"})
 
 

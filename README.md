@@ -30,6 +30,8 @@ SSH tunnel to port 8080.
 | **Chat capture**: plain sentences become drafts; questions are answered from the knowledge base. Optional Claude assistance (`GNOSIS_LLM_PROVIDER=anthropic`) | `gnosis/capture/chat.py`, `gnosis/ingestion/llm.py` |
 | **Documents**: PDF, Word, Markdown, text, CSV, HTML, JSON → candidates with the exact source passage as evidence; licence decides whether AI may process it | `gnosis/ingestion/` |
 | **Database discovery**: register a PostgreSQL source (encrypted connection string), discover tables/columns/keys/comments read-only; re-runs propose only changes | `gnosis/discovery/sql.py`, `gnosis/storage/` |
+| **Temenos Transact**: recognises a TAFJ database, reads its dictionary (STANDARD.SELECTION, PGM.FILE) metadata-only, proposes applications and fields with JSON/XML paths and view columns, flags dictionary/view mismatches, decodes pasted records; client-licensed metadata stays with the client | `gnosis/adapters/t24_tafj.py`, `gnosis/discovery/t24.py`, `gnosis/capture/transact.py` |
+| **Distribution**: Ed25519-signed package bundles and a central export API, policy-checked (licence per client, sensitivity, scope); imports become drafts for review | `gnosis/review/distribution.py`, `gnosis/licences.py` |
 | **Inbox**: every capture lands as a draft; edit, discard, send selections for review (existing items become UPDATE proposals; identical ones are skipped) | `gnosis/capture/drafts.py` |
 | **Manual approval**: change sets reviewed by humans under role authority, no self-review, four-eyes for HIGH | `gnosis/review/` |
 | **Accounts**: local users (scrypt), admin UI, service accounts with revocable API tokens, operator CLI | `gnosis/accounts/`, `services/gnosis_api/cli.py` |

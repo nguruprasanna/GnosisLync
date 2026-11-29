@@ -114,7 +114,7 @@ export function sigBadge(s) {
   if (!s || s === 'NONE') return null;
   return h('span', { class: `badge ${s === 'HIGH' ? 'danger' : s === 'MEDIUM' ? 'warn' : ''}`, title: 'Financial significance' }, `💰 ${nice(s)}`);
 }
-export const sourceBadge = s => h('span', { class: 'badge' }, { FORM: '📝 Widget', CHAT: '💬 Chat', DOCUMENT: '📄 Document', DISCOVERY: '🛢️ Discovery', API: '🔌 API' }[s] || s);
+export const sourceBadge = s => h('span', { class: 'badge' }, { FORM: '📝 Widget', CHAT: '💬 Chat', DOCUMENT: '📄 Document', DISCOVERY: '🛢️ Discovery', API: '🔌 API', PACKAGE: '📦 Package' }[s] || s);
 
 /** Multi-select chips; returns {el, value()} */
 export function chipSelect(options, selected = []) {

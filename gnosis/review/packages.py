@@ -689,3 +689,38 @@ def get_manifest(conn: Connection, package_id: UUID, semver: str) -> dict[str, A
     recorded = bytes(row[2]).hex() if row[2] else None
     digest = manifest_sha256(manifest).hex()
     return {"manifest": manifest, "sha256": digest, "recorded_sha256": recorded, "intact": digest == recorded}
+
+
+def shared_package_by_code(conn: Connection, code: str) -> UUID | None:
+    """The shared (all-clients) package with this code, if visible."""
+    found: UUID | None = conn.execute(
+        text("SELECT package_id FROM knowledge_package WHERE code = :c AND tenant_id IS NULL"), {"c": code}
+    ).scalar()
+    return found
+
+
+def bundle_members(conn: Connection, package_version_id: UUID) -> list[dict[str, Any]]:
+    """The full content of every member of a built version (what a distribution bundle carries)."""
+    rows = conn.execute(
+        text(
+            """SELECT e.entity_id, v.version_id, v.version_no, e.scope, e.kind, e.canonical_key,
+                      e.domain_codes, v.name, v.definition, v.attributes, v.epistemic_class,
+                      v.financial_significance, v.confidence, v.sensitivity, v.release_from, v.release_to
+               FROM package_member m
+               JOIN entity_version v ON v.version_id = m.entity_version_id
+               JOIN knowledge_entity e ON e.entity_id = v.entity_id
+               WHERE m.package_version_id = :pv ORDER BY e.entity_id"""
+        ),
+        {"pv": package_version_id},
+    ).mappings()
+    return [
+        {
+            **dict(r),
+            "entity_id": str(r["entity_id"]),
+            "version_id": str(r["version_id"]),
+            "domain_codes": sorted(r["domain_codes"]),
+            "financial_significance": str(r["financial_significance"]),
+            "confidence": float(r["confidence"]) if r["confidence"] is not None else None,
+        }
+        for r in rows
+    ]

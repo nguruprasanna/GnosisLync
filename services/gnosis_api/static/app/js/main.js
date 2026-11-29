@@ -8,6 +8,7 @@ const PAGES = {
   chat: { title: 'Chat', icon: 'chat', section: 'Capture', load: () => import('./pages/chat.js') },
   documents: { title: 'Documents', icon: 'doc', section: 'Capture', load: () => import('./pages/documents.js') },
   discover: { title: 'Database discovery', icon: 'db', section: 'Capture', load: () => import('./pages/discover.js') },
+  transact: { title: 'Temenos Transact', icon: 'table', section: 'Capture', load: () => import('./pages/transact.js') },
   inbox: { title: 'Inbox', icon: 'inbox', section: 'Approve', load: () => import('./pages/inbox.js'), count: 'pending_drafts' },
   review: { title: 'Review', icon: 'review', section: 'Approve', load: () => import('./pages/review.js'), count: 'change_sets_in_review' },
   explore: { title: 'Knowledge base', icon: 'explore', section: 'Use', load: () => import('./pages/explore.js') },

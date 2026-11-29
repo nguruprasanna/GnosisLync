@@ -1,5 +1,8 @@
 """Runtime settings (environment variables prefixed GNOSIS_)."""
 
+import base64
+import binascii
+import json
 from pathlib import Path
 from typing import Literal
 
@@ -38,3 +41,46 @@ class Settings(BaseSettings):
     # licence allows external LLM processing.
     llm_provider: Literal["none", "anthropic"] = "none"
     llm_model: str = "claude-opus-5-5"
+
+    # Package distribution (signed gnosis.bundle/1 exports and imports).
+    # Base64 of the 32-byte Ed25519 private key seed this instance signs exports with. Only the Svarm
+    # publisher instance has one (empty: this instance does not export).
+    signing_key: SecretStr | None = None
+    # Name this instance signs as.
+    publisher_name: str = "svarm"
+    # Publishers whose bundles this instance accepts: a JSON object mapping a publisher name to one base64 raw
+    # Ed25519 public key or a list of them (several keys while a signing key is rotated):
+    # {"svarm": ["<new key>", "<old key>"]}. Empty: imports are refused.
+    trusted_publishers: str = ""
+
+    def trusted_publisher_keys(self) -> dict[str, list[str]]:
+        if not self.trusted_publishers.strip():
+            return {}
+        try:
+            parsed = json.loads(self.trusted_publishers)
+        except json.JSONDecodeError as exc:
+            raise ValueError("GNOSIS_TRUSTED_PUBLISHERS is not valid JSON") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("GNOSIS_TRUSTED_PUBLISHERS must be a JSON object: name -> key or [keys]")
+        out: dict[str, list[str]] = {}
+        for name, keys in parsed.items():
+            listed = [keys] if isinstance(keys, str) else keys
+            if not isinstance(listed, list) or not all(isinstance(k, str) for k in listed):
+                raise ValueError(
+                    f"GNOSIS_TRUSTED_PUBLISHERS[{name!r}] must be a base64 key or a list of keys"
+                )
+            for key in listed:
+                try:
+                    raw = base64.b64decode(key, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise ValueError(f"GNOSIS_TRUSTED_PUBLISHERS[{name!r}]: a key is not base64") from exc
+                if len(raw) != 32:
+                    raise ValueError(
+                        f"GNOSIS_TRUSTED_PUBLISHERS[{name!r}]: a key is not a 32-byte Ed25519 key"
+                    )
+            out[str(name)] = listed
+        return out
+
+    def signing_seed(self) -> str | None:
+        value = self.signing_key.get_secret_value().strip() if self.signing_key else ""
+        return value or None
