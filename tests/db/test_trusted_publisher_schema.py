@@ -1,4 +1,4 @@
-"""Migration 0005: trusted_publisher (platform-wide RLS, revoke-only, CHECKs), gnosis_merged_into; upgrade."""
+"""Migrations 0005/0006: trusted_publisher (platform-wide RLS, revoke-only, CHECKs), gnosis_merged_into; upgrade."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from gnosis.context.db import tenant_transaction
-from tests.db.conftest import World, create_database, ctx_for, upgrade
+from tests.db.conftest import World, create_database, ctx_for, head_revision, upgrade
 
 pytestmark = [pytest.mark.db, pytest.mark.security]
 
@@ -169,10 +169,90 @@ def test_upgrade_from_0004_keeps_existing_data(migrated: str) -> None:
     upgrade(url)
     raw, kid = key()
     with eng.begin() as c:
-        assert (
-            c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0005_trusted_publishers"
-        )
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == head_revision()
         assert c.execute(text("SELECT count(*) FROM package_import")).scalar() == 1
         c.execute(INSERT, {"p": "svarm", "k": kid, "raw": raw, "n": "upgraded"})
         assert c.execute(text("SELECT count(*) FROM trusted_publisher")).scalar() == 1
+    eng.dispose()
+
+
+# ------------------------------------------------------- migration 0006: merge-lineage depth (CR m2, AC2/AC4)
+MERGED_INTO = text("SELECT entity_id, member_id, truncated FROM gnosis_merged_into(CAST(:ids AS uuid[]))")
+
+
+def generic_entity(c: Connection, into: Any = None) -> Any:
+    return c.execute(
+        text(
+            "INSERT INTO knowledge_entity (tenant_id, scope, kind, canonical_key, merged_into) "
+            "VALUES (NULL, 'GENERIC', 'banking_concept', :key, :m) RETURNING entity_id"
+        ),
+        {"key": f"chain:{uuid.uuid4().hex}", "m": into},
+    ).scalar_one()
+
+
+def chain(owner: Engine, hops: int) -> tuple[Any, list[Any]]:
+    """A member and ``hops`` entities merged into it one after the other (each into the previous one)."""
+    with owner.begin() as c:
+        member = previous = generic_entity(c)
+        merged = []
+        for _ in range(hops):
+            previous = generic_entity(c, previous)
+            merged.append(previous)
+    return member, merged
+
+
+@pytest.mark.parametrize(("hops", "truncated"), [(2, 0), (32, 0), (33, 1), (35, 3)])
+def test_merged_into_reports_chains_deeper_than_the_limit(
+    app_engine: Engine, owner_engine: Engine, hops: int, truncated: int
+) -> None:
+    member, merged = chain(owner_engine, hops)
+    with tenant_transaction(app_engine, ctx_for()) as c:
+        rows = c.execute(MERGED_INTO, {"ids": [member]}).all()
+    found = {r.entity_id: r.truncated for r in rows}
+    assert {r.member_id for r in rows} == {member}
+    # the walk reaches at most one entity past the limit; that one is flagged, the ones within are not
+    assert set(found) == set(merged[:33])
+    assert [found[e] for e in merged[:33]] == [False] * min(hops, 32) + [True] * min(truncated, 1)
+
+
+def function_security(c: Connection) -> tuple[Any, ...]:
+    return tuple(
+        c.execute(
+            text(
+                "SELECT pg_get_function_result(p.oid), p.prosecdef, p.proconfig, "
+                "       has_function_privilege('gnosis_app', p.oid, 'EXECUTE'), "
+                "       EXISTS (SELECT FROM aclexplode(p.proacl) a WHERE a.grantee = 0) "
+                "FROM pg_proc p WHERE p.oid = 'gnosis_merged_into(uuid[])'::regprocedure"
+            )
+        ).one()
+    )
+
+
+EXPECTED_SECURITY = (
+    "TABLE(entity_id uuid, member_id uuid, truncated boolean)",
+    True,
+    ["search_path=public, pg_temp"],
+    True,
+    False,  # PUBLIC has no EXECUTE
+)
+
+
+def test_merged_into_keeps_definer_search_path_and_grants(owner_engine: Engine) -> None:
+    with owner_engine.connect() as c:
+        assert function_security(c) == EXPECTED_SECURITY
+
+
+def test_upgrade_from_0005_replaces_merged_into(migrated: str) -> None:
+    url = create_database(migrated, f"gnosis_upgrade_{uuid.uuid4().hex[:8]}")
+    upgrade(url, "0005_trusted_publishers")
+    eng = create_engine(url)
+    with eng.begin() as c:
+        member = generic_entity(c)
+        merged = generic_entity(c, member)
+    upgrade(url)
+    with eng.begin() as c:
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == head_revision()
+        assert function_security(c) == EXPECTED_SECURITY
+        c.execute(text("SELECT set_config('gnosis.principal', 'user:upgrade', true)"))
+        assert [tuple(r) for r in c.execute(MERGED_INTO, {"ids": [member]})] == [(merged, member, False)]
     eng.dispose()

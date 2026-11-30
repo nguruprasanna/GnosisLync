@@ -272,7 +272,9 @@ def test_ed25519_point_check_and_fingerprint() -> None:
     assert dist.is_ed25519_point(raw)
     assert not dist.is_ed25519_point(b"\xff" * 31 + b"\x7f")  # y >= p
     assert not dist.is_ed25519_point(b"\x00" * 31)  # wrong length
-    assert dist.is_ed25519_point(b"\x01" + b"\x00" * 31)  # y = 1: the neutral point (x = 0)
+    assert dist.is_ed25519_point(b"\x01" + b"\x00" * 31)  # y = 1: the neutral point (x = 0) ...
+    neutral = base64.b64encode(b"\x01" + b"\x00" * 31).decode()
+    assert code(dist._public_key, neutral) == "KEY_INVALID"  # ... is never a trusted key (small order)
     assert not dist.is_ed25519_point(b"\x01" + b"\x00" * 30 + b"\x80")  # x = 0 with the sign bit set
     off_curve = next(
         bytes([i]) + b"\x00" * 31
@@ -282,3 +284,87 @@ def test_ed25519_point_check_and_fingerprint() -> None:
     assert len(off_curve) == 32
     fp = dist.fingerprint(raw)
     assert fp.replace(" ", "").startswith(dist.key_id(raw)) and len(fp.split()) == 16
+
+
+# ---------------------------------------------------------------- small-order keys (CR m1, AC1)
+# The eight points of small order (8·A is the identity), canonically encoded: libsodium's blocklist.
+SMALL_ORDER = {
+    "identity (order 1)": "01" + "00" * 31,
+    "y = p-1 (order 2)": "ec" + "ff" * 30 + "7f",
+    "y = 0 (order 4)": "00" * 32,
+    "y = 0, sign (order 4)": "00" * 31 + "80",
+    "order 8 a": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "order 8 a, sign": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "order 8 b": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "order 8 b, sign": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+}
+# Non-canonical encodings of small-order points: y >= p, or x = 0 with the sign bit set.
+NON_CANONICAL = {
+    "y = p": "ed" + "ff" * 30 + "7f",
+    "y = p+1": "ee" + "ff" * 30 + "7f",
+    "identity, sign": "01" + "00" * 30 + "80",
+    "y = p-1, sign": "ec" + "ff" * 31,
+}
+
+
+def _b64hex(value: str) -> str:
+    return base64.b64encode(bytes.fromhex(value)).decode()
+
+
+@pytest.mark.parametrize("raw", SMALL_ORDER.values(), ids=list(SMALL_ORDER))
+def test_small_order_keys_are_refused(raw: str) -> None:
+    assert dist.is_ed25519_point(bytes.fromhex(raw)) and dist.is_small_order(bytes.fromhex(raw))
+    with pytest.raises(PackageError, match="small order") as exc:
+        dist._public_key(_b64hex(raw))
+    assert exc.value.code == "KEY_INVALID"
+
+
+def test_small_order_encodings_are_eight_distinct_points() -> None:
+    assert len({bytes.fromhex(v) for v in SMALL_ORDER.values()}) == 8
+
+
+@pytest.mark.parametrize("raw", NON_CANONICAL.values(), ids=list(NON_CANONICAL))
+def test_non_canonical_small_order_encodings_are_refused(raw: str) -> None:
+    assert not dist.is_ed25519_point(bytes.fromhex(raw))
+    assert not dist.is_small_order(bytes.fromhex(raw))  # not a point at all
+    assert code(dist._public_key, _b64hex(raw)) == "KEY_INVALID"
+
+
+def test_valid_keys_are_accepted() -> None:
+    for _ in range(16):
+        public = dist.Signer.from_seed("svarm", seed()).describe()["public_key"]
+        raw = dist._public_key(public)
+        assert not dist.is_small_order(raw) and dist._public_key(f"  {public}\n") == raw
+
+
+# ---------------------------------------------------------------- NUL characters (CR m3, AC3)
+NUL_PLACES: dict[str, Any] = {
+    "item string": _set(("items", 0, "name"), "Value\x00date"),
+    "attribute value": _set(("items", 0, "attributes", "note"), "a\x00b"),
+    "dict key": _set(("items", 0, "attributes", "k\x00"), 1),
+    "list element": _set(("items", 0, "domain_codes"), ["ok", "x\x00"]),
+    "publisher": _set(("publisher",), "svarm\x00"),
+    "manifest member": _set(("manifest", "members", 0, "canonical_key"), "\x00"),
+}
+
+
+@pytest.mark.parametrize("mutate", NUL_PLACES.values(), ids=list(NUL_PLACES))
+def test_signed_bundles_with_nul_are_invalid(mutate: Any) -> None:
+    signer = dist.Signer.from_seed("svarm", seed())
+    b = copy.deepcopy(bundle(signer))
+    mutate(b)
+    resigned = dist.sign(b, signer)
+    with pytest.raises(PackageError, match="NUL") as exc:
+        dist.verify_bundle(resigned, trusted(signer))
+    assert exc.value.code == "BUNDLE_INVALID"
+
+
+def test_item_content_refuses_nul_but_accepts_an_escaped_nul_text() -> None:
+    assert code(dist._item_content, {**ITEM, "definition": "a\x00b"}, None) == "BUNDLE_INVALID"
+    assert code(dist._item_content, {**ITEM, "attributes": {"x": ["\x00"]}}, None) == "BUNDLE_INVALID"
+    content = dist._item_content({**ITEM, "definition": "literal \\u0000 text"}, None)
+    assert content.definition == "literal \\u0000 text"
+    signer = dist.Signer.from_seed("svarm", seed())
+    b = copy.deepcopy(bundle(signer))
+    b["items"][0]["name"] = "literal \\u0000"
+    dist.verify_bundle(dist.sign(b, signer), trusted(signer))

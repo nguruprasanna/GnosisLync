@@ -145,20 +145,47 @@ _P = 2**255 - 19
 _D = -121665 * pow(121666, _P - 2, _P) % _P
 
 
-def is_ed25519_point(raw: bytes) -> bool:
-    """Whether 32 bytes decode to a point of the Ed25519 curve (RFC 8032 §5.1.3)."""
+def _decode_point(raw: bytes) -> tuple[int, int] | None:
+    """The affine (x, y) of 32 bytes in canonical RFC 8032 §5.1.3 encoding, or ``None``."""
     if len(raw) != 32:
-        return False
+        return None
     y = int.from_bytes(raw, "little") & ((1 << 255) - 1)
     if y >= _P:
-        return False
+        return None
     x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P) % _P
     if x2 == 0:
-        return not raw[31] >> 7
+        return None if raw[31] >> 7 else (0, y)
     x = pow(x2, (_P + 3) // 8, _P)
     if (x * x - x2) % _P:
         x = x * pow(2, (_P - 1) // 4, _P) % _P
-    return (x * x - x2) % _P == 0
+    if (x * x - x2) % _P:
+        return None
+    if (x & 1) != raw[31] >> 7:
+        x = _P - x
+    return x, y
+
+
+def is_ed25519_point(raw: bytes) -> bool:
+    """Whether 32 bytes decode to a point of the Ed25519 curve (RFC 8032 §5.1.3)."""
+    return _decode_point(raw) is not None
+
+
+def is_small_order(raw: bytes) -> bool:
+    """Whether the point ``raw`` encodes has small order (8·A is the identity). Anyone can forge signatures
+    that verify under such a key, so it can never be trusted. ``False`` when ``raw`` is not a point."""
+    point = _decode_point(raw)
+    if point is None:
+        return False
+    x, y = point
+    z = 1
+    for _ in range(3):  # extended-coordinate doubling, RFC 8032 §5.1.4 (T is not needed)
+        a, b, c = x * x % _P, y * y % _P, 2 * z * z % _P
+        h = (a + b) % _P
+        e = (h - (x + y) * (x + y)) % _P
+        g = (a - b) % _P
+        f = (c + g) % _P
+        x, y, z = e * f % _P, g * h % _P, f * g % _P
+    return x == 0 and (y - z) % _P == 0
 
 
 def fingerprint(public_raw: bytes) -> str:
@@ -250,6 +277,8 @@ def _public_key(value: str) -> bytes:
         raise PackageError("KEY_INVALID", "an Ed25519 public key is 32 bytes (base64 of the raw key)")
     if not is_ed25519_point(raw):
         raise PackageError("KEY_INVALID", "the value is not an Ed25519 public key")
+    if is_small_order(raw):
+        raise PackageError("KEY_INVALID", "the key has small order and cannot be trusted")
     return raw
 
 
@@ -374,9 +403,11 @@ def _licence_reasons(conn: Connection, package_version_id: UUID) -> list[dict[st
     ).all()
     member_ids = [m.entity_id for m in members]
     # entities merged (directly or through a chain) into a member count as that member; the merge walk ignores
-    # row-level security, so merged entities this principal cannot see fail closed
+    # row-level security, so merged entities this principal cannot see fail closed; a chain deeper than the
+    # walk's limit is truncated and fails closed too
     merged = conn.execute(
-        text("SELECT entity_id, member_id FROM gnosis_merged_into(CAST(:ids AS uuid[]))"), {"ids": member_ids}
+        text("SELECT entity_id, member_id, truncated FROM gnosis_merged_into(CAST(:ids AS uuid[]))"),
+        {"ids": member_ids},
     ).all()
     owner: dict[UUID, UUID] = {m: m for m in member_ids} | {r.entity_id: r.member_id for r in merged}
     visible = set(
@@ -386,6 +417,7 @@ def _licence_reasons(conn: Connection, package_version_id: UUID) -> list[dict[st
         ).scalars()
     )
     hidden = {r.member_id for r in merged if r.entity_id not in visible}
+    too_deep = {r.member_id for r in merged if r.truncated}
     lineage = conn.execute(
         text(
             """SELECT DISTINCT v.entity_id, a.licence_id, ev.tenant_id, ev.locator->>'origin_tenant' AS origin
@@ -409,6 +441,14 @@ def _licence_reasons(conn: Connection, package_version_id: UUID) -> list[dict[st
                     "code": "EVIDENCE_NOT_VISIBLE",
                     "item": key,
                     "detail": "an entity merged into it cannot be checked here",
+                }
+            )
+        if entity_id in too_deep:
+            found.append(
+                {
+                    "code": "LINEAGE_TOO_DEEP",
+                    "item": key,
+                    "detail": "its merge chain is longer than the 32 merges that can be checked",
                 }
             )
         temenos = False
@@ -527,8 +567,22 @@ def _invalid(detail: str) -> PackageError:
     return PackageError("BUNDLE_INVALID", detail)
 
 
+def _has_nul(value: Any) -> bool:
+    """Whether a NUL character occurs in any string of ``value`` (dict keys included). PostgreSQL text and
+    jsonb cannot store one. Walk the values: the canonical JSON escapes NUL as text."""
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_has_nul(k) or _has_nul(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_nul(v) for v in value)
+    return False
+
+
 def _check_shape(bundle: dict[str, Any]) -> None:
     """Types of everything verification and import read (a validly signed bundle can still be malformed)."""
+    if _has_nul(bundle):
+        raise _invalid("bundle contains a NUL character")
     for field_, kind in _BUNDLE_SHAPE.items():
         if field_ not in bundle:
             raise _invalid(f"bundle has no {field_}")
@@ -611,6 +665,8 @@ def _verify_bundle(bundle: Any, trusted: Mapping[str, list[str]]) -> None:
 
 def _item_content(item: Any, product_id: UUID | None) -> DraftContent:
     """The draft content of one bundle item; ``BUNDLE_INVALID`` when the item is missing or mistyped."""
+    if _has_nul(item):
+        raise _invalid("an item contains a NUL character")
     try:
         return _draft_content(item, product_id)
     except PackageError:

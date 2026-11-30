@@ -9,7 +9,7 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from gnosis.context.db import tenant_transaction
-from tests.db.conftest import World, create_database, ctx_for, upgrade
+from tests.db.conftest import World, create_database, ctx_for, head_revision, upgrade
 
 pytestmark = [pytest.mark.db]
 
@@ -117,9 +117,7 @@ def test_upgrade_from_0003_keeps_existing_data(migrated: str) -> None:
         )
     upgrade(url)
     with eng.begin() as c:
-        assert (
-            c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0005_trusted_publishers"
-        )
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == head_revision()
         assert c.execute(text("SELECT proposal->>'name' FROM capture_draft")).scalar() == "kept"
         c.execute(
             text(

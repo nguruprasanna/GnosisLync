@@ -22,7 +22,7 @@ installation. Before every export, GnosisLync checks:
 | Sensitivity | an item is Confidential or Restricted |
 | Licence | the evidence behind an item comes from a licence that is internal only, or does not allow cross-client reuse **for the client it came from** (that client's override, else the global licence) |
 | Visibility | evidence of an organisation the exporting user cannot see (refused so it cannot slip through) |
-| Merged entities | evidence on an entity that was merged into an item (directly or through a chain) counts for that item; a merged entity the exporting user cannot see is refused (`EVIDENCE_NOT_VISIBLE`) |
+| Merged entities | evidence on an entity that was merged into an item (directly or through a chain) counts for that item; a merged entity the exporting user cannot see is refused (`EVIDENCE_NOT_VISIBLE`), and so is a merge chain longer than 32 merges (`LINEAGE_TOO_DEEP`) |
 
 If anything fails, the export is refused with `DISTRIBUTION_BLOCKED` and the list of reasons.
 

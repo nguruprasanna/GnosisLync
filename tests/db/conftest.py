@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -45,6 +46,13 @@ def upgrade(url: str, revision: str = "head") -> None:
     cfg.set_main_option("script_location", str(ROOT / "db" / "migrations"))
     cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     command.upgrade(cfg, revision)
+
+
+def head_revision() -> str:
+    """The newest migration (so upgrade tests need no change when a migration is added)."""
+    head = ScriptDirectory(str(ROOT / "db" / "migrations")).get_current_head()
+    assert head is not None
+    return head
 
 
 def create_database(owner_url: str, name: str) -> str:

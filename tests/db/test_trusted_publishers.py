@@ -34,6 +34,7 @@ from tests.db.test_distribution import (
     token,
     verified_shared,
 )
+from tests.unit.test_distribution_bundle import NON_CANONICAL, SMALL_ORDER
 
 pytestmark = [pytest.mark.db, pytest.mark.security]
 
@@ -144,8 +145,16 @@ def test_admin_adds_lists_and_revokes_and_others_are_refused(
         "not base64!",
         base64.b64encode(b"short").decode(),
         base64.b64encode(b"\xff" * 31 + b"\x7f").decode(),  # 32 bytes, not a curve point
+        *(base64.b64encode(bytes.fromhex(h)).decode() for h in SMALL_ORDER.values()),
+        *(base64.b64encode(bytes.fromhex(h)).decode() for h in NON_CANONICAL.values()),
     ],
-    ids=["not base64", "wrong length", "not a point"],
+    ids=[
+        "not base64",
+        "wrong length",
+        "not a point",
+        *(f"small order: {k}" for k in SMALL_ORDER),
+        *(f"non-canonical: {k}" for k in NON_CANONICAL),
+    ],
 )
 def test_invalid_keys_are_refused(nodes: dict[str, Api], key: str) -> None:
     body = {"publisher": "svarm-invalid", "public_key": key}
@@ -264,6 +273,29 @@ def test_malformed_signed_bundle_is_422_and_creates_nothing(
     eng.dispose()
 
 
+def test_signed_bundle_with_nul_is_422_and_creates_nothing(  # CR m3, AC3
+    nodes: dict[str, Api], owner_engine: Engine, second_owner_url: str
+) -> None:
+    a, b = nodes["a"], nodes["b"]
+    bundle = exported_bundle(a, owner_engine, second_owner_url)
+    eng = create_engine(second_owner_url)
+    counts = text(
+        "SELECT (SELECT count(*) FROM capture_draft WHERE source = 'PACKAGE'), (SELECT count(*) FROM package_import)"
+    )
+    with eng.connect() as c:
+        before = tuple(c.execute(counts).one())
+    in_name = copy.deepcopy(bundle)
+    in_name["items"][0]["name"] = "Value\x00date"
+    nested = copy.deepcopy(bundle)
+    nested["items"][0]["attributes"] = {"notes": [{"text": "a\x00b"}]}
+    for case in (in_name, nested):
+        r = b.call("POST", "/v1/package-imports", ADMIN, status=422, body=dist.sign(case, SIGNER))
+        assert r["gnosis_code"] == "BUNDLE_INVALID" and "NUL" in r["detail"], r
+    with eng.connect() as c:
+        assert tuple(c.execute(counts).one()) == before
+    eng.dispose()
+
+
 # ---------------------------------------------------------------------------------------------- AC6
 def merged_entity(owner: Engine, into: str, *, tenant: Any = None, env: Any = None) -> str:
     """An entity merged into ``into`` (with one version), as a merge leaves it."""
@@ -337,3 +369,32 @@ def test_evidence_on_merged_entities_blocks_export_until_cleared(
         "GET", f"/v1/packages/by-code/{code}/latest/export", service_b, status=409, purpose="REPORTING"
     )
     assert r["gnosis_code"] == "DISTRIBUTION_BLOCKED" and "EVIDENCE_NOT_VISIBLE" in r["detail"]
+
+
+def test_merge_chain_deeper_than_the_limit_blocks_export(  # CR m2, AC2
+    nodes: dict[str, Api], owner_engine: Engine
+) -> None:
+    a = nodes["a"]
+    _, (prod,) = product(owner_engine)
+    member = verified_shared(a, prod, "Deeply merged term")
+    pid, semver = published(a, prod)
+    previous = member["entity_id"]
+
+    def merge_more(n: int) -> None:  # merges one after the other, each into the previous entity
+        nonlocal previous
+        with owner_engine.begin() as c:
+            for _ in range(n):
+                previous = c.execute(
+                    text(
+                        "INSERT INTO knowledge_entity (tenant_id, scope, kind, canonical_key, merged_into) "
+                        "VALUES (NULL, 'GENERIC', 'banking_concept', :key, :m) RETURNING entity_id"
+                    ),
+                    {"key": f"deep:{uuid.uuid4().hex}", "m": previous},
+                ).scalar_one()
+
+    export = f"/v1/packages/{pid}/versions/{semver}/export"
+    merge_more(32)  # exactly the limit: every merged entity is checked
+    assert a.call("GET", export, STEWARD_TOKEN)["signature"]
+    merge_more(1)  # one beyond: the member is blocked
+    detail = blocked(a, pid, semver)
+    assert "LINEAGE_TOO_DEEP" in detail and "EVIDENCE_NOT_VISIBLE" not in detail
