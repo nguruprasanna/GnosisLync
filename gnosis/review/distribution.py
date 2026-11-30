@@ -9,14 +9,19 @@ positions from its own licensed installation.
   behind the evidence of *any version* of a member's entity must allow cross-client reuse and must not be
   INTERNAL_ONLY. A licence is resolved for the client the evidence comes from (its override, else the global
   licence, independent of the caller's row-level security); shared evidence uses the global licence unless it
-  records the client it was derived from. Transact applications and fields are Temenos-derived by default:
-  without Temenos-licence evidence they need the global Temenos licence cleared. Other members without
+  records the client it was derived from. Evidence on an entity merged into a member (directly or through a
+  chain) counts for that member; a merged entity the caller cannot see fails closed. Transact applications and
+  fields are Temenos-derived by default: without Temenos-licence evidence they need the global Temenos
+  licence cleared. Other members without
   evidence count as Svarm-authored. Anything else: ``DISTRIBUTION_BLOCKED`` with the reasons.
 * :func:`export_bundle` produces a ``gnosis.bundle/1`` document signed with Ed25519. Only the publisher
   (Svarm) instance holds a signing key.
 * :func:`verify_bundle` checks the publisher is trusted, the key is one of its trusted keys (several are
   trusted during a key rotation, matched by key id), the signature, and that the items are exactly the
-  manifest's members.
+  manifest's members. Anything malformed, even when validly signed, is ``BUNDLE_INVALID``.
+* Trust (:func:`effective_trust`) is the read-only starting list of ``GNOSIS_TRUSTED_PUBLISHERS`` plus the
+  keys platform administrators add in the web app (``trusted_publisher``), minus every key id revoked there;
+  a revocation is permanent and also overrides the environment. Only public keys are stored.
 * :func:`import_bundle` records the import and creates CANDIDATE drafts (source PACKAGE) that go through the
   receiving instance's normal human review; items identical to current knowledge are skipped. A version older
   than one imported before is allowed but flagged (``downgrade`` with a warning).
@@ -135,6 +140,190 @@ def trusted_key_ids(trusted: Mapping[str, list[str]]) -> dict[str, list[str]]:
     }
 
 
+# ----------------------------------------------------------------------------------------------- trust
+_P = 2**255 - 19
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+
+
+def is_ed25519_point(raw: bytes) -> bool:
+    """Whether 32 bytes decode to a point of the Ed25519 curve (RFC 8032 §5.1.3)."""
+    if len(raw) != 32:
+        return False
+    y = int.from_bytes(raw, "little") & ((1 << 255) - 1)
+    if y >= _P:
+        return False
+    x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P) % _P
+    if x2 == 0:
+        return not raw[31] >> 7
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * pow(2, (_P - 1) // 4, _P) % _P
+    return (x * x - x2) % _P == 0
+
+
+def fingerprint(public_raw: bytes) -> str:
+    """The full SHA-256 of a raw public key in groups of four hex digits, to confirm out of band.
+    Its first 16 hex digits are the key id."""
+    digest = hashlib.sha256(public_raw).hexdigest()
+    return " ".join(digest[i : i + 4] for i in range(0, len(digest), 4))
+
+
+def _require_shared_write(ctx: RequestContext) -> None:
+    if not ctx.can_write_shared:
+        raise PackageError("SHARED_WRITE_FORBIDDEN", "only platform administrators manage trusted publishers")
+
+
+def _web_rows(conn: Connection) -> list[Any]:
+    return list(
+        conn.execute(
+            text(
+                "SELECT publisher_id, publisher, key_id, public_key, note, added_by, added_at, revoked_by, "
+                "revoked_at FROM trusted_publisher ORDER BY publisher, added_at"
+            )
+        ).all()
+    )
+
+
+def effective_trust(
+    conn: Connection, ctx: RequestContext, env_trusted: Mapping[str, list[str]]
+) -> dict[str, list[str]]:
+    """Publisher → base64 keys this instance accepts: the environment's starting list plus active web
+    entries, minus every key id revoked in the database (a revocation also overrides the environment)."""
+    _require_shared_write(ctx)
+    rows = _web_rows(conn)
+    revoked = {r.key_id for r in rows if r.revoked_at is not None}
+    merged: dict[str, list[str]] = {}
+
+    def add(name: str, key_b64: str) -> None:
+        raw = _unb64(key_b64, "UNTRUSTED_PUBLISHER", "trusted key")
+        keys = merged.setdefault(name, [])
+        if key_id(raw) not in revoked and key_b64 not in keys:
+            keys.append(key_b64)
+
+    for name, keys in env_trusted.items():
+        for k in keys:
+            add(name, k)
+    for r in rows:
+        if r.revoked_at is None:
+            add(r.publisher, _b64(bytes(r.public_key)))
+    return {name: keys for name, keys in merged.items() if keys}
+
+
+def list_trusted(
+    conn: Connection, ctx: RequestContext, env_trusted: Mapping[str, list[str]]
+) -> list[dict[str, Any]]:
+    """Every trusted publisher key, from the environment (``env``, read-only) and the web app (``web``),
+    with its key id, fingerprint and revoked state. Public keys only."""
+    _require_shared_write(ctx)
+    rows = _web_rows(conn)
+    revoked = {r.key_id for r in rows if r.revoked_at is not None}
+    out: list[dict[str, Any]] = []
+    for name, keys in sorted(env_trusted.items()):
+        for k in keys:
+            raw = _unb64(k, "UNTRUSTED_PUBLISHER", "trusted key")
+            out.append(
+                {
+                    "source": "env", "publisher_id": None, "publisher": name, "key_id": key_id(raw),
+                    "fingerprint": fingerprint(raw), "public_key": k, "note": None, "added_by": None,
+                    "added_at": None, "revoked": key_id(raw) in revoked, "revoked_at": None,
+                }
+            )  # fmt: skip
+    for r in rows:
+        raw = bytes(r.public_key)
+        out.append(
+            {
+                "source": "web", "publisher_id": r.publisher_id, "publisher": r.publisher, "key_id": r.key_id,
+                "fingerprint": fingerprint(raw), "public_key": _b64(raw), "note": r.note,
+                "added_by": r.added_by, "added_at": r.added_at,
+                "revoked": r.key_id in revoked, "revoked_at": r.revoked_at,
+            }
+        )  # fmt: skip
+    return out
+
+
+def _public_key(value: str) -> bytes:
+    try:
+        raw = base64.b64decode(value.strip(), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise PackageError("KEY_INVALID", "the public key is not valid base64") from exc
+    if len(raw) != 32:
+        raise PackageError("KEY_INVALID", "an Ed25519 public key is 32 bytes (base64 of the raw key)")
+    if not is_ed25519_point(raw):
+        raise PackageError("KEY_INVALID", "the value is not an Ed25519 public key")
+    return raw
+
+
+def add_trusted(
+    conn: Connection,
+    ctx: RequestContext,
+    publisher: str,
+    public_key: str,
+    *,
+    expected_key_id: str | None = None,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Trust a publisher key (public key only). ``expected_key_id``, when given, must match the key's id
+    (the export side's scheme). A key revoked before can never be trusted again."""
+    _require_shared_write(ctx)
+    raw = _public_key(public_key)
+    kid = key_id(raw)
+    if expected_key_id is not None and expected_key_id.strip().lower() != kid:
+        raise PackageError("KEY_ID_MISMATCH", f"the key's id is {kid}, not {expected_key_id.strip()}")
+    existing = conn.execute(
+        text("SELECT publisher, revoked_at FROM trusted_publisher WHERE key_id = :k"), {"k": kid}
+    ).all()
+    if any(r.revoked_at is not None for r in existing):
+        raise PackageError("KEY_REVOKED", f"key {kid} was revoked and can never be trusted again")
+    if any(r.publisher == publisher for r in existing):
+        raise PackageError("TRUSTED_KEY_EXISTS", f"key {kid} of {publisher!r} is already trusted")
+    publisher_id = conn.execute(
+        text(
+            "INSERT INTO trusted_publisher (publisher, key_id, public_key, note, added_by) "
+            "VALUES (:p, :k, :raw, :n, :by) RETURNING publisher_id"
+        ),
+        {"p": publisher, "k": kid, "raw": raw, "n": note or None, "by": ctx.principal.principal_id},
+    ).scalar_one()
+    audit.record(
+        conn, ctx, "publisher.trusted", tenant_id=None, object_ref=f"trusted_publisher:{publisher_id}",
+        details={"publisher": publisher, "key_id": kid},
+    )  # fmt: skip
+    return {
+        "publisher_id": publisher_id, "source": "web", "publisher": publisher, "key_id": kid,
+        "fingerprint": fingerprint(raw), "public_key": _b64(raw), "note": note or None, "revoked": False,
+    }  # fmt: skip
+
+
+def revoke_trusted(conn: Connection, ctx: RequestContext, publisher_id: UUID) -> dict[str, Any]:
+    """Revoke a web-trusted key for good: its key id is refused from now on, also when it is listed in the
+    environment."""
+    _require_shared_write(ctx)
+    row = conn.execute(
+        text(
+            "SELECT publisher, key_id, revoked_at FROM trusted_publisher WHERE publisher_id = :i FOR UPDATE"
+        ),
+        {"i": publisher_id},
+    ).first()
+    if row is None:
+        raise PackageError("NOT_FOUND", f"trusted publisher {publisher_id} not found")
+    if row.revoked_at is not None:
+        raise PackageError("ALREADY_REVOKED", f"key {row.key_id} of {row.publisher!r} is already revoked")
+    revoked_at = conn.execute(
+        text(
+            "UPDATE trusted_publisher SET revoked_at = now(), revoked_by = :by WHERE publisher_id = :i "
+            "RETURNING revoked_at"
+        ),
+        {"i": publisher_id, "by": ctx.principal.principal_id},
+    ).scalar_one()
+    audit.record(
+        conn, ctx, "publisher.revoked", tenant_id=None, object_ref=f"trusted_publisher:{publisher_id}",
+        details={"publisher": row.publisher, "key_id": row.key_id},
+    )  # fmt: skip
+    return {
+        "publisher_id": publisher_id, "publisher": row.publisher, "key_id": row.key_id, "revoked": True,
+        "revoked_at": revoked_at,
+    }  # fmt: skip
+
+
 # ----------------------------------------------------------------------------------------------- policy
 def _package(conn: Connection, package_id: UUID) -> Any:
     row = conn.execute(
@@ -183,6 +372,20 @@ def _licence_reasons(conn: Connection, package_version_id: UUID) -> list[dict[st
         ),
         {"pv": package_version_id},
     ).all()
+    member_ids = [m.entity_id for m in members]
+    # entities merged (directly or through a chain) into a member count as that member; the merge walk ignores
+    # row-level security, so merged entities this principal cannot see fail closed
+    merged = conn.execute(
+        text("SELECT entity_id, member_id FROM gnosis_merged_into(CAST(:ids AS uuid[]))"), {"ids": member_ids}
+    ).all()
+    owner: dict[UUID, UUID] = {m: m for m in member_ids} | {r.entity_id: r.member_id for r in merged}
+    visible = set(
+        conn.execute(
+            text("SELECT entity_id FROM knowledge_entity WHERE entity_id = ANY (:ids)"),
+            {"ids": [r.entity_id for r in merged]},
+        ).scalars()
+    )
+    hidden = {r.member_id for r in merged if r.entity_id not in visible}
     lineage = conn.execute(
         text(
             """SELECT DISTINCT v.entity_id, a.licence_id, ev.tenant_id, ev.locator->>'origin_tenant' AS origin
@@ -192,14 +395,22 @@ def _licence_reasons(conn: Connection, package_version_id: UUID) -> list[dict[st
                LEFT JOIN source_artifact a ON a.artifact_id = ev.artifact_id
                WHERE v.entity_id = ANY (:ids)"""
         ),
-        {"ids": [m.entity_id for m in members]},
+        {"ids": list(owner)},
     ).all()
     by_entity: dict[UUID, list[Any]] = {}
     for row in lineage:
-        by_entity.setdefault(row.entity_id, []).append(row)
+        by_entity.setdefault(owner[row.entity_id], []).append(row)
     reasons: list[dict[str, Any]] = []
     for entity_id, key, kind in members:
         found: list[dict[str, Any]] = []
+        if entity_id in hidden:
+            found.append(
+                {
+                    "code": "EVIDENCE_NOT_VISIBLE",
+                    "item": key,
+                    "detail": "an entity merged into it cannot be checked here",
+                }
+            )
         temenos = False
         for _, licence_id, tenant_id, origin in by_entity.get(entity_id, []):
             if licence_id is None:  # evidence of an organisation this principal may not see: fail closed
@@ -301,13 +512,72 @@ def export_latest(conn: Connection, ctx: RequestContext, code: str, signer: Sign
 
 
 # ----------------------------------------------------------------------------------------------- import
+_BUNDLE_SHAPE: dict[str, type | tuple[type, ...]] = {
+    "publisher": str,
+    "key_id": str,
+    "signature": str,
+    "manifest": dict,
+    "manifest_sha256": str,
+    "items": list,
+    "package": dict,
+}
+
+
+def _invalid(detail: str) -> PackageError:
+    return PackageError("BUNDLE_INVALID", detail)
+
+
+def _check_shape(bundle: dict[str, Any]) -> None:
+    """Types of everything verification and import read (a validly signed bundle can still be malformed)."""
+    for field_, kind in _BUNDLE_SHAPE.items():
+        if field_ not in bundle:
+            raise _invalid(f"bundle has no {field_}")
+        if not isinstance(bundle[field_], kind):
+            raise _invalid(f"bundle {field_} has the wrong type")
+    if bundle.get("product_code") is not None and not isinstance(bundle["product_code"], str):
+        raise _invalid("bundle product_code has the wrong type")
+    _check_package(bundle["package"])
+    _check_members(bundle)
+
+
+def _check_package(pkg: dict[str, Any]) -> None:
+    for field_ in ("code", "semver", "scope"):
+        if not isinstance(pkg.get(field_), str):
+            raise _invalid(f"package has no {field_}")
+    try:
+        SemVer.parse(pkg["semver"])
+    except ValueError as exc:
+        raise _invalid(f"package semver {pkg['semver']!r} is not a semantic version") from exc
+
+
+def _check_members(bundle: dict[str, Any]) -> None:
+    members = bundle["manifest"].get("members")
+    if not isinstance(members, list):
+        raise _invalid("manifest has no members")
+    for where, rows in (("manifest member", members), ("item", bundle["items"])):
+        for row in rows:
+            if not isinstance(row, dict):
+                raise _invalid(f"a {where} is not an object")
+            for field_ in ("entity_id", "version_id"):
+                if not isinstance(row.get(field_), str):
+                    raise _invalid(f"a {where} has no {field_}")
+
+
 def verify_bundle(bundle: Any, trusted: Mapping[str, list[str]]) -> None:
-    """Raise unless ``bundle`` is a well-formed bundle signed by a trusted publisher key."""
+    """Raise unless ``bundle`` is a well-formed bundle signed by a trusted publisher key. Anything malformed
+    is ``BUNDLE_INVALID`` (never an unexpected error), even when it is validly signed."""
+    try:
+        _verify_bundle(bundle, trusted)
+    except PackageError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise _invalid(f"malformed bundle ({type(exc).__name__})") from exc
+
+
+def _verify_bundle(bundle: Any, trusted: Mapping[str, list[str]]) -> None:
     if not isinstance(bundle, dict) or bundle.get("format") != BUNDLE_FORMAT:
         raise PackageError("BUNDLE_INVALID", f"not a {BUNDLE_FORMAT} document")
-    for field_ in ("publisher", "key_id", "signature", "manifest", "manifest_sha256", "items", "package"):
-        if field_ not in bundle:
-            raise PackageError("BUNDLE_INVALID", f"bundle has no {field_}")
+    _check_shape(bundle)
     keys = trusted.get(str(bundle["publisher"]))
     if not keys:
         raise PackageError("UNTRUSTED_PUBLISHER", f"publisher {bundle['publisher']!r} is not trusted here")
@@ -339,7 +609,18 @@ def verify_bundle(bundle: Any, trusted: Mapping[str, list[str]]) -> None:
         raise PackageError("BUNDLE_INVALID", "only GENERIC and PRODUCT packages are distributed")
 
 
-def _item_content(item: Mapping[str, Any], product_id: UUID | None) -> DraftContent:
+def _item_content(item: Any, product_id: UUID | None) -> DraftContent:
+    """The draft content of one bundle item; ``BUNDLE_INVALID`` when the item is missing or mistyped."""
+    try:
+        return _draft_content(item, product_id)
+    except PackageError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:  # pydantic's ValidationError too
+        key = item.get("canonical_key") if isinstance(item, dict) else None
+        raise _invalid(f"item {key or '?'} is not valid knowledge ({type(exc).__name__})") from exc
+
+
+def _draft_content(item: Mapping[str, Any], product_id: UUID | None) -> DraftContent:
     scope = item["scope"]
     return DraftContent(
         kind=item["kind"],
@@ -350,7 +631,7 @@ def _item_content(item: Mapping[str, Any], product_id: UUID | None) -> DraftCont
         name=item["name"],
         definition=item["definition"],
         attributes=item["attributes"] or {},
-        domain_codes=list(item["domain_codes"]),
+        domain_codes=item["domain_codes"],
         epistemic_class=item["epistemic_class"],
         financial_significance=item["financial_significance"],
         status="CANDIDATE",
@@ -372,10 +653,11 @@ def _latest_imported(conn: Connection, code: str) -> SemVer | None:
 def import_bundle(
     conn: Connection, ctx: RequestContext, bundle: Any, trusted: Mapping[str, list[str]]
 ) -> dict[str, Any]:
-    """Verify and import a bundle as shared CANDIDATE drafts (source PACKAGE) for normal human review."""
+    """Verify and import a bundle as shared CANDIDATE drafts (source PACKAGE) for normal human review.
+    ``trusted`` is the environment's starting list; the web app's entries and revocations apply on top."""
     if not ctx.can_write_shared:
         raise PackageError("SHARED_WRITE_FORBIDDEN", "only platform administrators import packages")
-    verify_bundle(bundle, trusted)
+    verify_bundle(bundle, effective_trust(conn, ctx, trusted))
     product_id: UUID | None = None
     if bundle.get("product_code"):
         product_id = conn.execute(

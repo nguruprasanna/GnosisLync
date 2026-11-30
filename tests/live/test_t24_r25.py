@@ -3,8 +3,8 @@
     GNOSIS_T24_LIVE_URL=postgresql://<read-only user>@<host>/<db> uv run pytest -m live tests/live
 
 Uses a read-only session and reads only the dictionary tables and the catalogue. Nothing is written.
-The R25 model bank stores records as JSON, so the record format is set explicitly (the default for
-releases before R26 is XML).
+The R25 model bank stores records as JSON (the default from R25 on); the record format is still set
+explicitly so the check does not depend on the environment's release.
 """
 
 from __future__ import annotations

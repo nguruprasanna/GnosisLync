@@ -52,7 +52,7 @@ class NewSource(BaseModel):
     applications: list[str] = Field(default_factory=list, max_length=200)  # empty: the EB core set
     # Most core-set (EB) applications one run covers when no applications are listed.
     core_set_limit: int = Field(default=t24_tafj.DEFAULT_CORE_LIMIT, ge=1, le=5000)
-    # Transact record storage; unset: JSON from release R26 on, XML before.
+    # Transact record storage; unset: JSON from release R25 on, XML before.
     record_format: Literal["XML", "JSON"] | None = None
 
     @field_validator("applications")

@@ -11,7 +11,7 @@ proposes inbox drafts, OBSERVED facts with basis SOURCE_METADATA:
 
 Without a list of applications, a run covers the core set: every application of product EB in PGM.FILE.
 The record format (JSON or XML) is the source's ``record_format`` setting; when unset it is JSON for
-environments on R26 or later and XML otherwise. A catalogue type that disagrees is reported as a warning.
+environments on R25 or later and XML otherwise. A catalogue type that disagrees is reported as a warning.
 
 Every draft carries evidence under the "Temenos Transact metadata (client-licensed)" licence, so the
 distribution policy can tell where it came from. Re-runs skip items identical to current knowledge and close
@@ -39,8 +39,8 @@ from gnosis.storage import ObjectStore, SecretStore
 TEMENOS_LICENCE = UUID("0c6b1a3e-1d2f-4c5b-9a8e-000000000005")
 MAX_APPLICATIONS = 200
 MAX_RECORD_CHARS = t24_tafj.MAX_RECORD_BYTES
-# Transact releases from R26 on store records as JSON by default; earlier releases as XML.
-JSON_FROM_RELEASE = 26
+# Transact releases from R25 on store records as JSON by default; earlier releases as XML.
+JSON_FROM_RELEASE = 25
 CLASS_LABEL = {"SYS": "standard", "USR": "user-defined"}
 TYPE_LABEL = {"D": "data", "I": "I-descriptor", "J": "J-descriptor", "C": "constant", "P": "phrase"}
 
@@ -303,7 +303,7 @@ def run(
 
 # ----------------------------------------------------------------------------------------------- live browse
 def record_format_for(conn: Connection, config: dict[str, Any], environment_id: UUID) -> t24_tafj.Storage:
-    """The configured record format; when unset, JSON from release R26 on and XML before (or unknown)."""
+    """The configured record format; when unset, JSON from release R25 on and XML before (or unknown)."""
     configured = config.get("record_format")
     if configured in {"JSON", "XML"}:
         return "JSON" if configured == "JSON" else "XML"

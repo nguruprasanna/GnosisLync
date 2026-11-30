@@ -167,3 +167,118 @@ def test_blocked_reasons_are_listed() -> None:
     )
     assert blocked.code == "DISTRIBUTION_BLOCKED"
     assert "NOT_PUBLISHED: x" in str(blocked) and "SENSITIVITY (k): y" in str(blocked)
+
+
+# --------------------------------------------------------------------- malformed but validly signed (AC5)
+def _drop(field_: str) -> Any:
+    return lambda b: b.pop(field_)
+
+
+def _set(path: tuple[Any, ...], value: Any) -> Any:
+    def mutate(b: dict[str, Any]) -> None:
+        target: Any = b
+        for step in path[:-1]:
+            target = target[step]
+        target[path[-1]] = value
+
+    return mutate
+
+
+MALFORMED: dict[str, Any] = {
+    "publisher not a string": _set(("publisher",), 123),
+    "no key_id": _drop("key_id"),
+    "manifest not an object": _set(("manifest",), ["x"]),
+    "manifest_sha256 not a string": _set(("manifest_sha256",), 7),
+    "items not a list": _set(("items",), {"entity_id": "e1"}),
+    "package not an object": _set(("package",), ["p"]),
+    "package without code": lambda b: b["package"].pop("code"),
+    "package semver not a version": _set(("package", "semver"), "one"),
+    "package scope mistyped": _set(("package", "scope"), 5),
+    "product_code mistyped": _set(("product_code",), 42),
+    "manifest without members": lambda b: b["manifest"].pop("members"),
+    "manifest members not a list": _set(("manifest", "members"), "e1"),
+    "member not an object": _set(("manifest", "members", 0), "e1"),
+    "member without entity_id": lambda b: b["manifest"]["members"][0].pop("entity_id"),
+    "member version_id mistyped": _set(("manifest", "members", 0, "version_id"), 1),
+    "item not an object": _set(("items", 0), "e1"),
+    "item without version_id": lambda b: b["items"][0].pop("version_id"),
+    "item entity_id mistyped": _set(("items", 0, "entity_id"), ["e1"]),
+}
+
+
+@pytest.mark.parametrize("mutate", MALFORMED.values(), ids=list(MALFORMED))
+def test_signed_but_malformed_bundles_are_invalid_not_errors(mutate: Any) -> None:
+    signer = dist.Signer.from_seed("svarm", seed())
+    b = copy.deepcopy(bundle(signer))
+    mutate(b)
+    resigned = dist.sign(b, signer)
+    assert code(dist.verify_bundle, resigned, trusted(signer)) == "BUNDLE_INVALID"
+
+
+def test_unexpected_errors_during_verification_become_bundle_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    signer = dist.Signer.from_seed("svarm", seed())
+
+    def broken(_: Any) -> bytes:
+        raise TypeError("unhashable")
+
+    monkeypatch.setattr(dist.packages, "manifest_sha256", broken)
+    assert code(dist.verify_bundle, bundle(signer), trusted(signer)) == "BUNDLE_INVALID"
+
+
+ITEM: dict[str, Any] = {
+    "kind": "glossary_term", "scope": "PRODUCT", "canonical_key": "glossary:x", "name": "X", "definition": "d",
+    "attributes": None, "domain_codes": [], "epistemic_class": "FACT", "financial_significance": "NONE",
+    "confidence": 1.0, "sensitivity": "INTERNAL", "release_from": None, "release_to": None,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {k: v for k, v in ITEM.items() if k != "name"},
+        {**ITEM, "confidence": "high"},
+        {**ITEM, "domain_codes": "abc"},
+        {**ITEM, "attributes": [1]},
+        "not an object",
+        None,
+    ],
+    ids=[
+        "no name",
+        "confidence text",
+        "domain codes text",
+        "attributes list",
+        "string",
+        "null",
+    ],
+)
+def test_invalid_item_content_is_bundle_invalid(item: Any) -> None:
+    assert code(dist._item_content, item, None) == "BUNDLE_INVALID"
+
+
+def test_valid_item_content_and_package_errors_pass_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    content = dist._item_content(ITEM, None)
+    assert (content.status, content.shared, content.attributes) == ("CANDIDATE", True, {})
+
+    def refuse(*_: Any) -> Any:
+        raise PackageError("SOMETHING_ELSE", "kept as is")
+
+    monkeypatch.setattr(dist, "_draft_content", refuse)
+    assert code(dist._item_content, ITEM, None) == "SOMETHING_ELSE"
+
+
+# --------------------------------------------------------------------- trusted publisher keys (AC2)
+def test_ed25519_point_check_and_fingerprint() -> None:
+    raw = base64.b64decode(dist.Signer.from_seed("svarm", seed()).describe()["public_key"])
+    assert dist.is_ed25519_point(raw)
+    assert not dist.is_ed25519_point(b"\xff" * 31 + b"\x7f")  # y >= p
+    assert not dist.is_ed25519_point(b"\x00" * 31)  # wrong length
+    assert dist.is_ed25519_point(b"\x01" + b"\x00" * 31)  # y = 1: the neutral point (x = 0)
+    assert not dist.is_ed25519_point(b"\x01" + b"\x00" * 30 + b"\x80")  # x = 0 with the sign bit set
+    off_curve = next(
+        bytes([i]) + b"\x00" * 31
+        for i in range(2, 256)
+        if not dist.is_ed25519_point(bytes([i]) + b"\x00" * 31)
+    )
+    assert len(off_curve) == 32
+    fp = dist.fingerprint(raw)
+    assert fp.replace(" ", "").startswith(dist.key_id(raw)) and len(fp.split()) == 16

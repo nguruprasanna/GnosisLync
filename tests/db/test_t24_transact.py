@@ -258,6 +258,27 @@ def test_record_format_config_and_live_browse(env: dict[str, Any], tafj: dict[st
     o["auth"].call("GET", f"/v1/transact/sources/{explicit}/applications", status=403)
 
 
+def test_r25_defaults_to_json_and_explicit_xml_wins(env: dict[str, Any], tafj: dict[str, Any]) -> None:
+    o = flow.setup_org(env)
+    admin = o["admin"]
+    inst = admin.call("GET", "/v1/topology")["tenants"][0]["sites"][0]["instances"][0]["instance_id"]
+    r25 = admin.call(
+        "POST", "/v1/environments",
+        json={"instance_id": inst, "code": "MODELBANK", "env_class": "TEST", "release_code": "R25"},
+    )["environment_id"]  # fmt: skip
+    on_r25 = register(admin, {**o, "env": r25}, tafj, "R25 model bank")
+    run = admin.call("POST", f"/v1/sources/{on_r25}:run")
+    assert run["status"] == "SUCCEEDED" and run["record_format"] == "JSON"
+    assert run["warnings"] == []  # the catalogue (jsonb) agrees with the default
+    browsed = admin.call("GET", f"/v1/transact/sources/{on_r25}/applications/ACCOUNT")
+    assert (browsed["storage"], browsed["warnings"]) == ("JSON", [])
+    # an explicit XML setting on R25 still wins over the release default
+    forced = register(admin, {**o, "env": r25}, tafj, "R25 forced XML", record_format="XML")
+    assert admin.call("POST", f"/v1/sources/{forced}:run")["record_format"] == "XML"
+    xml = admin.call("GET", f"/v1/transact/sources/{forced}/applications/ACCOUNT")
+    assert xml["storage"] == "XML" and xml["warnings"]
+
+
 def test_unreachable_source_is_reported(env: dict[str, Any], tafj: dict[str, Any]) -> None:
     o = flow.setup_org(env)
     admin = o["admin"]

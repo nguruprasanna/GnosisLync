@@ -1,5 +1,5 @@
 import { api, environments, get, packageRoles, post, state } from '../api.js';
-import { busy, clear, drawer, empty, errorToast, field, fmtDate, h, promptBox, select, statusBadge, toast, put } from '../ui.js';
+import { busy, clear, confirmBox, drawer, empty, errorToast, field, fmtDate, h, promptBox, select, statusBadge, toast, put } from '../ui.js';
 
 // Bundles are signed: keep the server's bytes as they are (re-serialising could change number formatting).
 function download(name, body) {
@@ -50,6 +50,58 @@ async function publisherCard() {
         : h('p', { class: 'small muted' }, 'This instance does not sign exports (only the Svarm publisher does).'),
       h('p', { class: 'small' }, p.trusted.length ? `Accepts bundles from: ${p.trusted.map(t => `${t.publisher} (${t.key_ids.join(', ')})`).join('; ')}` : 'No trusted publishers: imports are refused.'));
   } catch (e) { put(card, h('p', { class: 'small muted' }, e.message)); }
+  return card;
+}
+
+// Trusted publishers (platform administrators with shared write): public keys only. The private signing key
+// stays in GNOSIS_SIGNING_KEY on the publisher's server and never reaches the browser.
+function addTrustedPublisher(reload) {
+  const name = h('input', { placeholder: 'e.g. svarm', maxlength: 100 });
+  const key = h('textarea', { rows: 2, placeholder: 'Base64 of the 32-byte Ed25519 public key' });
+  const keyId = h('input', { placeholder: 'Optional: the key id you were given, checked against the key', maxlength: 64 });
+  const note = h('input', { placeholder: 'e.g. fingerprint confirmed by phone with Svarm on …', maxlength: 500 });
+  const dr = drawer('Trust a publisher key', h('div', { class: 'form' },
+    h('div', { class: 'note warn' }, 'Paste the publisher\'s public key only, never a private key or seed. Confirm the fingerprint with the publisher out of band (for example by phone) before you rely on it.'),
+    field('Publisher', name, 'The name bundles are signed with', true), field('Public key (base64)', key, null, true), field('Key id', keyId), field('Note', note)), [
+    h('button', { class: 'primary', onclick: e => busy(e.currentTarget, async () => {
+      const r = await post('/v1/distribution/trusted-publishers', { publisher: name.value.trim(), public_key: key.value.trim(),
+        key_id: keyId.value.trim() || null, note: note.value.trim() || null }, { tenant: '' });
+      dr.close(); toast(`Trusted ${r.publisher} (${r.key_id}). Fingerprint: ${r.fingerprint}`, 'ok'); reload();
+    }) }, 'Trust key'),
+  ]);
+}
+
+async function revokeTrustedPublisher(t, button, reload) {
+  const ok = await confirmBox('Revoke publisher key', `Revoke key ${t.key_id} of ${t.publisher}? Bundles signed with it are refused from now on, also if it is listed in GNOSIS_TRUSTED_PUBLISHERS. This is permanent: the key can never be trusted again.`, 'Revoke', true);
+  if (!ok) return;
+  await busy(button, async () => {
+    await post(`/v1/distribution/trusted-publishers/${t.publisher_id}:revoke`, {}, { tenant: '' });
+    toast(`Revoked ${t.key_id}.`, 'ok'); reload();
+  });
+}
+
+async function trustedPublishersCard() {
+  const card = h('div', { class: 'card flat' });
+  async function load() {
+    try {
+      const { publishers } = await get('/v1/distribution/trusted-publishers', { tenant: '' });
+      clear(card, h('div', { class: 'row' }, h('h3', { class: 'grow' }, '🔑 Trusted publishers'),
+        h('button', { class: 'sm primary', onclick: () => addTrustedPublisher(load) }, 'Add key')),
+      h('p', { class: 'small muted' }, 'Bundles are imported only when signed by one of these keys. Entries from the server environment (GNOSIS_TRUSTED_PUBLISHERS) are read-only; a key revoked here is refused even if the environment lists it.'),
+      publishers.length ? h('table', { class: 't' }, h('thead', {}, h('tr', {}, ['Publisher', 'Source', 'Key id', 'Fingerprint', 'State', ''].map(x => h('th', {}, x)))),
+        h('tbody', {}, publishers.map(t => h('tr', {},
+          h('td', {}, h('strong', {}, t.publisher), t.note ? h('div', { class: 'small muted' }, t.note) : null),
+          h('td', {}, h('span', { class: 'badge' }, t.source === 'env' ? 'environment' : 'web app')),
+          h('td', {}, h('code', {}, t.key_id)),
+          h('td', {}, h('code', { class: 'small' }, t.fingerprint)),
+          h('td', {}, t.revoked ? h('span', { class: 'badge danger' }, 'revoked') : h('span', { class: 'badge ok' }, 'trusted'),
+            t.revoked_at ? h('div', { class: 'small muted' }, fmtDate(t.revoked_at)) : null),
+          h('td', { class: 'nowrap' }, t.source === 'web' && !t.revoked
+            ? h('button', { class: 'sm danger', onclick: e => revokeTrustedPublisher(t, e.currentTarget, load) }, 'Revoke') : null)))))
+        : h('p', { class: 'small' }, 'No trusted publishers: imports are refused.'));
+    } catch (e) { clear(card, h('p', { class: 'small muted' }, e.message)); }
+  }
+  await load();
   return card;
 }
 
@@ -113,7 +165,9 @@ export default async function packages(el, { go, refreshCounts }) {
         roles.length ? [h('span', { class: 'muted small' }, 'Acting as'), roleSel, h('button', { class: 'primary', onclick: create }, 'New package')] : null,
         state.me.is_admin ? h('button', { onclick: () => importBundle(go, refreshCounts) }, '📥 Import bundle') : null)),
     roles.length ? null : h('div', { class: 'note' }, 'Building and publishing packages needs the Knowledge Steward role.'),
-    h('div', { class: 'spacer' }), await publisherCard(), h('div', { class: 'spacer' }), list);
+    h('div', { class: 'spacer' }), await publisherCard(),
+    state.me.is_admin && state.me.shared_write ? [h('div', { class: 'spacer' }), await trustedPublishersCard()] : null,
+    h('div', { class: 'spacer' }), list);
   void withRole; void go;
   load();
 }

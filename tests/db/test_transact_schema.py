@@ -117,7 +117,9 @@ def test_upgrade_from_0003_keeps_existing_data(migrated: str) -> None:
         )
     upgrade(url)
     with eng.begin() as c:
-        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0004_transact"
+        assert (
+            c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0005_trusted_publishers"
+        )
         assert c.execute(text("SELECT proposal->>'name' FROM capture_draft")).scalar() == "kept"
         c.execute(
             text(

@@ -15,9 +15,9 @@ installation's own dictionary. It never reads business data.
    it yourself, and `t24_schema` when the tables are not in `public`.
 3. **Record format.** Transact stores each record in the `xmlrecord` column, as **XML** or as **JSON**. Set
    `record_format` (`XML` or `JSON`) when you connect the source. If you leave it out, GnosisLync uses
-   **JSON for environments on release R26 or later** and **XML for earlier releases**. If the database column
+   **JSON for environments on release R25 or later** and **XML for earlier releases**. If the database column
    looks different from the setting, discovery shows a warning; it never switches format on its own.
-   Example: a model bank on R25 that stores JSON needs `record_format: JSON`.
+   Example: an R25 installation that still stores XML needs `record_format: XML`.
 
 ## What a discovery run learns
 
